@@ -22,7 +22,13 @@ Implementación de referencia: [`src/protocol.js`](../src/protocol.js) · prueba
 - **Fragmentación de envío**: la app usa la librería FastBle con su valor por defecto: cada trama se parte en **paquetes de 20 bytes**, y cada paquete se envía cuando termina el anterior.
 - **Recepción**: las respuestas pueden llegar en varias notificaciones. Hay que acumular bytes hasta tener una trama completa (ver §2.3).
 - No hay emparejamiento ni cifrado en la capa BLE.
-- La característica 0xAE30/AE01/AE02 es la típica de los módulos BLE "puerto serie" de chips chinos (p. ej. JieLi). 🔶 Si la escritura *con respuesta* falla en Web Bluetooth, probar `writeValueWithoutResponse`.
+- La característica 0xAE30/AE01/AE02 es la típica de los módulos BLE "puerto serie" de chips chinos (p. ej. JieLi).
+
+**Confirmado con el equipo real** (AK810, firmware 1.1.39, prueba del 2026-12-03 con Bluefy en iPhone):
+- Nombre BLE anunciado: **`Car Music(BLE)`**. **No anuncia el servicio 0xAE30** en el escaneo: hay que filtrar por nombre o mostrar todos los dispositivos.
+- `AE01` solo admite **escritura sin respuesta** (`writeWithoutResponse`).
+- El servicio tiene además `AE03` [writeWithoutResponse], `AE04` [notify], `AE05` [indicate] y `AE10` [read, write]. La app no los usa; probablemente sean del módulo BLE (OTA o configuración).
+- Cada notificación llega **rellenada con ceros hasta 20 bytes**. Hay que descartar los bytes sobrantes tras una trama completa.
 
 ## 2. Formato de trama ✅
 
@@ -38,7 +44,7 @@ Todos los enteros de 16 bits van en **little-endian** (primero el byte bajo).
 
 | Campo | Descripción |
 |---|---|
-| `55 FF` | Cabecera fija. El receptor busca el `0x55` para sincronizar |
+| `55 FF` | Cabecera. Las peticiones llevan `55 FF`. **En las respuestas el segundo byte es un contador** que aumenta con cada respuesta (`55 01`, `55 03`, `55 04`…), confirmado con el equipo real. El receptor solo busca el `0x55` para sincronizar y no comprueba el segundo byte |
 | `ADDR` | **ProId** del equipo (identificador de modelo, ver §4). `0xFFFF` = difusión |
 | `CMD` | Código de función (§3) |
 | `LEN` | Longitud del payload. Longitud total de la trama = `LEN + 10` |
@@ -282,10 +288,15 @@ El campo `ADDR` de todas las tramas es el **ProId** que devuelve `DEV_INFO_GET`.
 
 ## 7. Pendiente de validar con el equipo real
 
-1. **ProId** que devuelve tu DSP y si coincide con algún modelo de la tabla.
-2. Si la característica 0xAE01 acepta escritura con respuesta, sin respuesta o ambas.
+Ya confirmado:
+- ✅ ProId **0xF107 = AK810** (10 salidas, 14 entradas, 31 bandas). Respuesta real a `DEV_INFO_GET`:
+  `55 01 07 f1 03 00 09 00 | 07 f1 01 01 01 27 18 08 14 | aa fe` → ProId 0xF107, addr 1, firmware 1.1.39, fecha 2024-08-20.
+- ✅ Escritura en AE01: solo sin respuesta.
+- ✅ Keep-alive (`0x0002`): el DSP responde con payload de 1 byte `01`, p. ej. `55 03 07 f1 02 00 01 00 01 ff ff`.
+
+Pendiente:
 3. Si hay un **MTU** mayor de 20 bytes disponible (enviaría más rápido).
-4. Contenido de la trama **ACK** y del keep-alive.
+4. Contenido de la trama **ACK** (respuesta a los SET).
 5. Significado exacto de `site`/`side`, `mix gain`, `noise gate Thd`, `REMOUT` y `PRESET_COPY`.
 6. Tipos de banda de EQ distintos de 0.
 

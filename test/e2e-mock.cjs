@@ -3,9 +3,9 @@ const { chromium } = require('playwright');
 const path = require('path');
 
 const mock = () => {
-  const PRO = 0xf105, OUT = 10, BANDS = 31;
+  const PRO = 0xf107, OUT = 10, BANDS = 31; let seq = 0;
   const u16 = (v) => [v & 255, (v >> 8) & 255];
-  const frame = (cmd, p) => { let s = 0; p.forEach((b) => (s = (s + b) & 0xffff)); return [0x55, 0xff, ...u16(PRO), ...u16(cmd), ...u16(p.length), ...p, ...u16((-s) & 0xffff)]; };
+  const frame = (cmd, p) => { let s = 0; p.forEach((b) => (s = (s + b) & 0xffff)); seq = (seq + 1) & 255; return [0x55, seq, ...u16(PRO), ...u16(cmd), ...u16(p.length), ...p, ...u16((-s) & 0xffff)]; };
   const name20 = (s) => [...new TextEncoder().encode(s.padEnd(20, ' '))];
   let dropFirstInfo = true; // simula una primera respuesta perdida -> reintento
   const reply = (cmd, p) => {
@@ -41,7 +41,7 @@ const mock = () => {
   };
   const emit = (bytes) => {
     for (let i = 0; i < bytes.length; i += 20) {
-      const part = new Uint8Array(bytes.slice(i, i + 20));
+      const part = new Uint8Array(20); part.set(bytes.slice(i, i + 20)); // relleno con ceros como el DSP real
       setTimeout(() => listeners.forEach((f) => f({ target: { value: new DataView(part.buffer) } })), 5 + i);
     }
   };
@@ -82,8 +82,7 @@ const mock = () => {
   await page.addInitScript(mock);
   await page.goto('file://' + path.resolve(__dirname, '../dist/dsp-diagnostico.html'));
   await page.click('#btn-connect');
-  await page.waitForFunction(() => document.querySelector('#summary').textContent.includes('AK610'), null, { timeout: 15000 });
-  await page.click('#btn-read');
+  await page.waitForFunction(() => document.querySelector('#summary').textContent.includes('AK810'), null, { timeout: 15000 });
   await page.waitForFunction(() => document.querySelector('#log').textContent.includes('Lectura completa'), null, { timeout: 60000 });
   const res = await page.evaluate(() => ({
     summary: document.querySelector('#summary').innerText,

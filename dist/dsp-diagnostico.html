@@ -90,6 +90,7 @@ progress[hidden] { display: none; }
       <progress id="progress" hidden></progress>
       <div class="grid2" style="margin-top:10px">
         <label><input type="checkbox" id="opt-all"> Mostrar todos los dispositivos</label>
+        <label><input type="checkbox" id="opt-autoread" checked> Leer todo al conectar</label>
         <label><input type="checkbox" id="opt-keepalive"> Keep-alive cada 6 s</label>
         <label><input type="checkbox" id="opt-raw"> Ver paquetes BLE en bruto</label>
         <label>Escritura
@@ -484,12 +485,12 @@ async function connect() {
   const all = $('opt-all').checked;
   const opts = all
     ? { acceptAllDevices: true, optionalServices: [uuid16(BLE.SERVICE)] }
-    : { filters: [{ services: [uuid16(BLE.SERVICE)] }], optionalServices: [uuid16(BLE.SERVICE)] };
+    : { filters: [{ services: [uuid16(BLE.SERVICE)] }, { namePrefix: 'Car Music' }], optionalServices: [uuid16(BLE.SERVICE)] };
   let device;
   try {
     device = await navigator.bluetooth.requestDevice(opts);
   } catch (e) {
-    log('ERR', `No se eligió dispositivo: ${e.message}`);
+    log('ERR', `No se eligió dispositivo: ${errText(e)}`);
     if (!all) log('INFO', 'Si tu DSP no aparece en la lista, marca "Mostrar todos los dispositivos" y vuelve a intentarlo.');
     return;
   }
@@ -521,8 +522,9 @@ async function connect() {
     setStatus('connected', `Conectado: ${device.name || 'dispositivo'}`);
     updateButtons();
     await identify();
+    if (S.proId != null && $('opt-autoread').checked) await readAll();
   } catch (e) {
-    log('ERR', `Error al conectar: ${e.message}`);
+    log('ERR', `Error al conectar: ${errText(e)}`);
     if (/service/i.test(e.message)) {
       log('INFO', 'El dispositivo no tiene el servicio 0xAE30. ¿Seguro que es el DSP?');
     }
@@ -582,7 +584,7 @@ function transact(frame, label) {
   const run = async () => {
     if (!S.wChar) throw new Error('No conectado');
     const c = frame[4] | (frame[5] << 8);
-    const timeout = (c & 0xff) === 0x02 || c === CMD.PRESET_LOAD || c === CMD.EQ_BYPASS_SET ? 3000 : 2000;
+    const timeout = (c >= 0x0100 && (c & 0xff) === 0x02) || c === CMD.PRESET_LOAD || c === CMD.EQ_BYPASS_SET ? 3000 : 2000;
     for (let attempt = 1; attempt <= 3; attempt++) {
       log('TX', `${label || cmdLabel(c)}${attempt > 1 ? `  (reintento ${attempt - 1})` : ''}`, toHex(frame));
       const wait = new Promise((resolve, reject) => {
@@ -813,6 +815,9 @@ function updateButtons() {
   $('btn-connect').hidden = on;
   $('btn-disconnect').hidden = !on;
   for (const id of ['btn-read', 'btn-identify', 'btn-raw', 'opt-keepalive']) $(id).disabled = !on || (id !== 'opt-keepalive' && id !== 'btn-raw' && S.busy > 0);
+}
+function errText(e) {
+  return (e && (e.message || e.name)) || String(e);
 }
 function clampInt(v, lo, hi, def) {
   const n = parseInt(v, 10);
