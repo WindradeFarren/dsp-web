@@ -211,6 +211,8 @@ export const cmd = {
 const latin = (bytes) => new TextDecoder().decode(bytes).replace(/\0/g, '').trim();
 
 export const decode = {
+  // Respuesta a los SET: 1 byte, 0 = correcto (confirmado con el equipo real).
+  [CMD.ACK]: (p) => ({ code: p.length ? p[0] : 0 }),
   [CMD.DEV_INFO_GET]: (p) => ({
     // p[2] coincide con el contador de la cabecera de la respuesta (no es una dirección)
     proId: readU16(p, 0), seq: p[2],

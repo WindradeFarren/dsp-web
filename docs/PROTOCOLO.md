@@ -75,7 +75,9 @@ La app envía **un comando cada vez** y espera la respuesta antes de enviar el s
 3. Si no llega nada, **reenvía hasta 2 veces más**.
 4. Tras 3 fallos marca el equipo como **desconectado**. Excepción: `DEV_INFO_GET`, que solo deja de reintentarse.
 
-🔶 Los comandos `SET` reciben como respuesta una trama `ACK` (cmd `0x0001`). La app no analiza su contenido, solo la usa para avanzar en la cola. El modelo `Ack` tiene un campo `ErrType` (u16), probablemente un código de error.
+✅ Los comandos `SET` reciben como respuesta una trama `ACK` (cmd `0x0001`) con **payload de 1 byte**; `00` significa correcto. La app original no analiza su contenido, solo la usa para avanzar en la cola. Respuesta real a `MASTERVOL_SET`:
+`55 5a 07 f1 01 00 01 00 | 00 | 00 00` (len 1, código 0, checksum 0).
+Tras el ACK, un `MASTERVOL_GET` devuelve el valor escrito.
 
 ### 2.3 Reensamblado de la recepción ✅
 
@@ -100,7 +102,7 @@ Las respuestas a un *GET* usan **el mismo código** de comando y su payload tien
 
 | Cmd | Nombre | Payload petición | Respuesta |
 |---|---|---|---|
-| `0x0001` | ACK | — | 🔶 `ErrType u16` |
+| `0x0001` | ACK | — | ✅ `code u8` (0 = correcto) |
 | `0x0002` | LINK_STATUS_GET (keep-alive) | vacío | (la app ignora el contenido) |
 | `0x0003` | DEV_INFO_GET | vacío, **ADDR = 0xFFFF** | `ProId u16, Seq u8, Ver1 u8, Ver2 u8, Ver3 u8, Año u8, Mes u8, Día u8` → firmware `Ver1.Ver2.Ver3`, fecha `20AA-MM-DD`. La app lo llama "Addr", pero en el equipo real **`Seq` coincide con el contador de la cabecera** (0x01 en una prueba, 0x0A en otra) |
 | `0x0004` | DEV_INFO_SET | no usado por la app | — |
@@ -299,13 +301,15 @@ Ya confirmado:
   - `EQ_MULTI_GET`: len 252 = 4 + 31 × 8.
   - `MIX_MULTI_GET`: len 151 = 1 + 10 × (1 + 14). Valores 0 o 100 (`0x64`) → confirma que son porcentajes.
   - `OUTMODE_MULTI_GET`: los valores reales confirman `site`/`side`/`spk` (§4.4): agudos L/R, medio-graves L/R, traseros completos L/R, 2 sin usar y subwoofer L/R.
-  - ⚠️ `DELAY_MULTI_GET` devuelve **len 42** para 10 canales, cuando corresponderían 2 + 10 × 3 = 32. Los 30 primeros bytes tienen el formato esperado (3 bytes por canal) y **sobran 10 bytes**, aparentemente basura (`00 08 02 00 00 44 00 20 02 00`). La app original también los ignora. Leerlos como 4 bytes por canal daría valores absurdos. Confirmarlo cambiando un retardo.
+  - ⚠️ `DELAY_MULTI_GET` devuelve **len 42** para 10 canales, cuando corresponderían 2 + 10 × 3 = 32. Los 30 primeros bytes tienen el formato esperado (3 bytes por canal) y **sobran 10 bytes**, aparentemente basura (`00 08 02 00 00 44 00 20 02 00`). La app original también los ignora. Leerlos como 4 bytes por canal daría valores absurdos. Además **cambian entre lecturas** sin que cambie nada (`00 08 02…` y luego `01 08 02…`), lo que confirma que son restos del búfer del DSP.
   - `REMOUT_GET`: `on = 5000`, `off = 20` (🔶 probablemente en ms).
   - `NOISEGATE_GET`: `thd = −90`, activa.
 
+- ✅ **Escritura**: `MASTERVOL_SET` con el mismo valor → ACK `00` y la relectura coincide. Si se pierde una respuesta, el reintento funciona (visto en `MIX_MULTI_GET`).
+
 Pendiente:
+1. Si los `SET` se guardan solos al apagar el DSP o hace falta `PRESET_SAVE`.
 3. Si hay un **MTU** mayor de 20 bytes disponible (enviaría más rápido).
-4. Contenido de la trama **ACK** (respuesta a los SET).
 5. Significado exacto de `site`/`side`, `mix gain`, `noise gate Thd`, `REMOUT` y `PRESET_COPY`.
 6. Tipos de banda de EQ distintos de 0.
 

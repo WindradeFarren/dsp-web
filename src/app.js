@@ -1,4 +1,4 @@
-// Herramienta de diagnóstico BLE para el DSP LD8A10P.
+// Herramienta de diagnóstico y control BLE para el DSP LD8A10P.
 // Se empaqueta en un único HTML con build.mjs (las líneas import/export se eliminan).
 import { MODELS } from './models.js';
 import {
@@ -125,6 +125,7 @@ function onDisconnected() {
   setStatus('idle', 'Desconectado');
   log('INFO', 'Desconectado.');
   updateButtons();
+  renderControl();
 }
 
 async function writeFrame(frame) {
@@ -247,7 +248,7 @@ async function readAll() {
   }
   prog.hidden = true;
   log(fail ? 'WARN' : 'OK', `Lectura completa: ${ok} respuestas, ${fail} sin respuesta.`);
-  renderAll();
+  renderAll(); renderControl();
 }
 
 function startKeepAlive() {
@@ -290,6 +291,131 @@ async function sendRaw() {
 }
 
 // ---------------------------------------------------------------------------
+// Control (escritura)
+// ---------------------------------------------------------------------------
+const TYPE_LR24 = 11;          // Linkwitz-Riley 24 dB/oct
+const TWEETER_HPF = 3000;      // Hz, valor de protección para "Proteger agudos"
+
+// Envía un SET y comprueba el ACK (1 byte, 0 = correcto).
+async function sendSet(frame, label) {
+  let r;
+  try { r = await transact(frame, label); } catch (e) { log('ERR', `${label}: ${e.message}`); return false; }
+  if (!r) { log('ERR', `${label}: el DSP no respondió.`); return false; }
+  if (r.cmd !== CMD.ACK) { log('WARN', `${label}: respuesta inesperada ${cmdLabel(r.cmd)}.`); return false; }
+  if (r.payload[0]) { log('ERR', `${label}: el DSP devolvió el código de error ${r.payload[0]}.`); return false; }
+  log('OK', `${label}: aplicado.`);
+  return true;
+}
+
+let volTimer = null;
+function onVolInput(e) {
+  const v = +e.target.value;
+  $('vol-val').textContent = fmtDb(v);
+  clearTimeout(volTimer);
+  volTimer = setTimeout(() => setMaster({ gainDb: v }), 350); // como la app: agrupa los cambios del deslizador
+}
+async function setMaster(change) {
+  const m = { ...S.state.master, ...change };
+  const label = change.mute !== undefined ? `Volumen maestro: ${m.mute ? 'silenciar' : 'quitar silencio'}` : `Volumen maestro ${fmtDb(m.gainDb)}`;
+  if (await sendSet(cmd.masterVolSet(S.proId, m), label)) S.state.master = m;
+  renderAll(); renderControl();
+}
+
+function readXoverRow(kind, ch) {
+  const row = document.querySelector(`[data-xo="${kind}"][data-ch="${ch}"]`);
+  const fc = clampInt(row.querySelector('.xo-fc').value, 20, 20000, 20);
+  return { fc, type: +row.querySelector('.xo-type').value, bypass: !row.querySelector('.xo-on').checked };
+}
+async function onXoverChange(e) {
+  const row = e.target.closest('[data-xo]');
+  const kind = row.dataset.xo, ch = +row.dataset.ch;
+  const v = readXoverRow(kind, ch);
+  const list = S.state[kind];
+  const prev = list?.[ch];
+  const spk = S.state.outModes?.[ch]?.spk;
+  if (kind === 'hpf' && spk === 4 && prev && !prev.bypass && (v.bypass || v.fc < 1000)) {
+    const why = v.bypass ? 'desactivar el paso alto' : `bajar el paso alto a ${fmtHz(v.fc)}`;
+    if (!confirm(`La salida ${ch + 1} es un tweeter. ${why[0].toUpperCase() + why.slice(1)} deja pasar graves y puede dañarlo. ¿Continuar?`)) { renderControl(); return; }
+  }
+  const name = kind === 'hpf' ? 'Paso alto' : 'Paso bajo';
+  const label = `${name} salida ${ch + 1}: ${v.bypass ? 'OFF' : `${fmtHz(v.fc)} ${XOVER_TYPES[v.type]}`}`;
+  const frame = kind === 'hpf' ? cmd.hpfSet(S.proId, ch, v) : cmd.lpfSet(S.proId, ch, v);
+  if (await sendSet(frame, label) && list) list[ch] = { ch, ...v, typeName: XOVER_TYPES[v.type] };
+  renderAll(); renderControl();
+}
+
+// Activa un paso alto de protección en las salidas de agudos que no lo tienen y lo verifica.
+async function protectTweeters() {
+  const outs = (S.state.outModes || []).filter((om, i) => om.spk === 4 && S.state.hpf?.[i]?.bypass).map((om) => om.ch);
+  if (!outs.length) { log('INFO', 'Todas las salidas de agudos ya tienen el paso alto activado.'); return; }
+  const list = outs.map((c) => c + 1).join(', ');
+  if (!confirm(`Se activará un paso alto de ${fmtHz(TWEETER_HPF)} (${XOVER_TYPES[TYPE_LR24]}) en las salidas ${list}. Después puedes ajustar la frecuencia. ¿Continuar?`)) return;
+  for (const ch of outs) {
+    const v = { fc: TWEETER_HPF, type: TYPE_LR24, bypass: false };
+    if (await sendSet(cmd.hpfSet(S.proId, ch, v), `Paso alto salida ${ch + 1}: ${fmtHz(v.fc)} ${XOVER_TYPES[v.type]}`)) S.state.hpf[ch] = { ch, ...v, typeName: XOVER_TYPES[v.type] };
+  }
+  const r = await transact(cmd.hpfMultiGet(S.proId, S.outputs), 'HPF_MULTI_GET (verificación)');
+  if (r?.decoded) {
+    const ok = outs.every((ch) => !r.decoded.channels[ch].bypass && r.decoded.channels[ch].fc === TWEETER_HPF);
+    log(ok ? 'OK' : 'WARN', ok ? `Verificado: paso alto activo en las salidas ${list}.` : 'La lectura no coincide con lo enviado: revisa el registro.');
+  }
+  renderAll(); renderControl();
+}
+
+async function savePreset() {
+  const pi = S.state.presetInfo;
+  if (!pi) return;
+  const p = S.state.presets?.find((x) => x.index === pi.current);
+  const name = (p?.name || String(pi.current + 1)).trim();
+  if (!confirm(`Se guardará la configuración actual en el preset ${pi.current + 1} ("${name}"), sobrescribiéndolo. ¿Continuar?`)) return;
+  await sendSet(cmd.presetSave(S.proId, pi.current, name), `Guardar preset ${pi.current + 1}`);
+}
+
+function renderControl() {
+  const el = $('control');
+  const st = S.state;
+  if (!S.wChar || !st.master) { el.innerHTML = ''; return; }
+  const m = st.master;
+  const typeOpts = (sel) => XOVER_TYPES.map((t, i) => `<option value="${i}"${i === sel ? ' selected' : ''}>${esc(t.replace(' dB/oct', ''))}</option>`).join('');
+  const xoBlock = (kind, ch) => {
+    const f = st[kind]?.[ch];
+    if (!f) return '';
+    return `<div class="xo" data-xo="${kind}" data-ch="${ch}">
+      <span class="xo-name">${kind === 'hpf' ? 'Paso alto' : 'Paso bajo'}</span>
+      <label><input type="checkbox" class="xo-on"${f.bypass ? '' : ' checked'}> Activo</label>
+      <label><input type="number" class="xo-fc" min="20" max="20000" step="1" inputmode="numeric" value="${f.fc}"> Hz</label>
+      <select class="xo-type">${typeOpts(f.type)}</select></div>`;
+  };
+  const n = Math.max(st.hpf?.length || 0, st.lpf?.length || 0);
+  const rows = Array.from({ length: n }, (_, i) => {
+    const om = st.outModes?.[i];
+    const mode = om ? `${SPK[om.spk] ?? 'spk ' + om.spk}${om.side ? ' ' + (SIDE[om.side] ?? '') : ''}` : '';
+    return `<div class="out-ctl"><div class="out-h">Salida ${i + 1} <span class="muted">${esc(mode)}</span></div>${xoBlock('hpf', i)}${xoBlock('lpf', i)}</div>`;
+  }).join('');
+  const unprotected = (st.outModes || []).some((om, i) => om.spk === 4 && st.hpf?.[i]?.bypass);
+  const pi = st.presetInfo;
+  el.innerHTML = `
+  <section class="card ctl-card">
+    <h3>Control</h3>
+    <p class="note">Cada cambio se envía al DSP al momento y se confirma en el registro. Baja el volumen del equipo antes de tocar los filtros.</p>
+    <div class="vol-row">
+      <span>Volumen maestro <b id="vol-val">${fmtDb(m.gainDb)}</b></span>
+      <input type="range" id="vol" min="-60" max="0" step="1" value="${Math.round(m.gainDb)}" aria-label="Volumen maestro">
+      <button id="btn-mute">${m.mute ? 'Quitar silencio' : 'Silenciar'}</button>
+    </div>
+    ${unprotected ? `<div class="row" style="margin-bottom:12px"><button id="btn-protect" class="primary">Proteger agudos (paso alto ${fmtHz(TWEETER_HPF)})</button></div>` : ''}
+    <div class="out-grid">${rows}</div>
+    ${pi ? `<div class="row" style="margin-top:12px"><button id="btn-save">Guardar en el preset ${pi.current + 1}</button>
+      <span class="note">Úsalo si los cambios se pierden al apagar el DSP.</span></div>` : ''}
+  </section>`;
+  $('vol').addEventListener('input', onVolInput);
+  $('btn-mute').addEventListener('click', () => setMaster({ mute: !S.state.master.mute }));
+  $('btn-protect')?.addEventListener('click', () => protectTweeters().catch((e) => log('ERR', e.message)));
+  $('btn-save')?.addEventListener('click', () => savePreset().catch((e) => log('ERR', e.message)));
+  el.querySelectorAll('.xo input, .xo select').forEach((x) => x.addEventListener('change', (e) => onXoverChange(e).catch((er) => log('ERR', er.message))));
+}
+
+// ---------------------------------------------------------------------------
 // Estado y presentación
 // ---------------------------------------------------------------------------
 function applyState(c, d) {
@@ -321,8 +447,9 @@ const SITE = ['Delantero', 'Trasero', 'Central', 'Subwoofer'];
 const SIDE = ['—', 'Izq.', 'Der.', 'Centro'];
 const SPK = { 0: '—', 1: 'Graves', 2: 'Medios', 3: 'Medio-graves', 4: 'Agudos', 6: 'Medio-agudos', 7: 'Completo', 8: 'Subwoofer' };
 const esc = (s) => String(s).replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
-const fmtDb = (v) => `${v > 0 ? '+' : ''}${v.toFixed(2).replace(/\.?0+$/, '')} dB`;
-const fmtHz = (v) => (v >= 1000 ? `${(v / 1000).toFixed(v % 1000 ? 2 : 0).replace(/\.?0+$/, '')} kHz` : `${v} Hz`);
+const trimNum = (s) => (s.includes('.') ? s.replace(/\.?0+$/, '') : s);
+const fmtDb = (v) => `${v > 0 ? '+' : ''}${trimNum(v.toFixed(2))} dB`;
+const fmtHz = (v) => (v >= 1000 ? `${trimNum((v / 1000).toFixed(2))} kHz` : `${v} Hz`);
 
 function table(head, rows) {
   return `<div class="tbl-wrap"><table><thead><tr>${head.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${

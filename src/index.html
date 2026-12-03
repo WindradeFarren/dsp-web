@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Diagnóstico DSP</title>
+<title>Control DSP</title>
 <style>
 :root {
   --bg: #f5f6f8; --panel: #ffffff; --text: #1c1f24; --muted: #6b7280; --border: #dde1e6;
@@ -61,13 +61,23 @@ progress[hidden] { display: none; }
 .warn-card { border-left: 5px solid var(--warn); }
 .warn-card ul { margin: 0; padding-left: 18px; }
 .warn-card li { margin-bottom: 6px; }
+.vol-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 10px; align-items: center; margin-bottom: 12px; }
+.vol-row > span { grid-column: 1 / -1; }
+.vol-row input[type=range] { width: 100%; accent-color: var(--accent); }
+.out-grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+.out-ctl { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; display: grid; gap: 6px; }
+.out-h { font-weight: 600; }
+.xo { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.xo-name { width: 72px; font-size: 13px; color: var(--muted); }
+.xo input[type=number] { width: 78px; }
+.xo select { max-width: 100%; }
 .grid2 { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
 </style>
 </head>
 <body>
 <header>
-  <h1>Diagnóstico DSP LD8A10P</h1>
-  <p>Herramienta de solo lectura vía Bluetooth. No cambia la configuración del equipo salvo que envíes un comando manual que lo haga.</p>
+  <h1>DSP LD8A10P: diagnóstico y control</h1>
+  <p>Control vía Bluetooth. La lectura no cambia nada; los cambios del panel "Control" se aplican al DSP al momento.</p>
 </header>
 <main>
   <div id="nobt" class="alert" hidden>
@@ -113,6 +123,7 @@ progress[hidden] { display: none; }
       <h2>Equipo</h2>
       <div id="summary"></div>
     </section>
+    <div id="control" class="col"></div>
     <div id="state" class="col"></div>
   </div>
   <div class="col">
