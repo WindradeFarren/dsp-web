@@ -1511,11 +1511,20 @@ async function autoReconnect() {
   if (!id) return;
   try {
     const d = (await navigator.bluetooth.getDevices()).find((x) => x.id === id);
-    if (d) { log('INFO', `Reconectando a "${d.name || 'DSP'}"…`); await connectDevice(d); }
+    if (!d) return;
+    log('INFO', `Reconectando a "${d.name || 'DSP'}"…`);
+    // Al abrir la web el Bluetooth del iPhone a veces aún no está listo y el primer intento falla
+    // al instante: se reintenta unas veces antes de pedir que pulses "Conectar".
+    for (let i = 0; i < 4; i++) {
+      if (i) { await sleep(1500); if (S.server || S.device !== d) return; }
+      if (await connectDevice(d, { quiet: i < 3 })) return;
+    }
+    log('INFO', 'No se pudo reconectar solo. Pulsa "Conectar".');
   } catch (e) { log('INFO', `No se pudo reconectar solo: ${errText(e)}`); }
 }
 
-async function connectDevice(device) {
+// Devuelve true si quedó conectado. quiet: un fallo se anota como aviso (reintentos automáticos).
+async function connectDevice(device, { quiet = false } = {}) {
   S.device = device;
   device.addEventListener('gattserverdisconnected', onDisconnected);
   setStatus('connecting', `Conectando a ${device.name || 'dispositivo'}…`);
@@ -1546,12 +1555,21 @@ async function connectDevice(device) {
     updateButtons();
     await identify();
     if (S.proId != null && $('opt-autoread').checked) await readAll();
+    return true;
   } catch (e) {
+    if (quiet && !S.wChar) {
+      log('INFO', `Aún no responde (${errText(e)}); reintentando…`);
+      try { if (device.gatt.connected) device.gatt.disconnect(); } catch { /* nada */ }
+      S.wChar = S.nChar = S.server = null;
+      setStatus('connecting', `Buscando ${device.name || 'el DSP'}…`);
+      return false;
+    }
     log('ERR', `Error al conectar: ${errText(e)}`);
     if (/service/i.test(e.message)) {
       log('INFO', 'El dispositivo no tiene el servicio 0xAE30. ¿Seguro que es el DSP?');
     }
     disconnect();
+    return false;
   }
 }
 
@@ -4175,14 +4193,20 @@ async function toggleSolo(ch) {
   renderControl();
   try {
     const prev = SOLO.ch;
-    if (prev != null) await endSolo();
-    if (prev === ch) return;
+    if (prev != null && withPartner(prev).includes(ch)) { await endSolo(); return; }
     const keep = withPartner(ch);
-    const toMute = (S.state.gains || []).map((_, c) => c).filter((c) => !keep.includes(c) && !S.state.gains[c].mute);
+    const gains = S.state.gains || [];
+    // Las que el usuario ya tenía silenciadas (antes de la prueba) no se tocan.
+    const userMuted = (c) => gains[c].mute && !SOLO.muted.includes(c);
+    const toMute = gains.map((_, c) => c).filter((c) => !keep.includes(c) && !userMuted(c));
+    const toUnmute = keep.filter((c) => gains[c].mute && !userMuted(c));
+    log('INFO', `Solo salida ${keep.map((c) => c + 1).join(' y ')}: se silencian las demás.`);
+    // Al cambiar de una prueba a otra solo se envía la diferencia: primero se silencia lo nuevo y
+    // después se activa el grupo elegido, así nunca suenan todas a la vez entre una y otra.
     SOLO.ch = ch; SOLO.muted = toMute;
     lsSet('solo', toMute);
-    log('INFO', `Solo salida ${keep.map((c) => c + 1).join(' y ')}: se silencian las demás.`);
-    for (const c of toMute) await setGain(c, { mute: true }, false, false);
+    for (const c of toMute) if (!gains[c].mute) await setGain(c, { mute: true }, false, false);
+    for (const c of toUnmute) await setGain(c, { mute: false }, false, false);
   } finally {
     SOLO.busy = false;
     renderAll(); renderUI();

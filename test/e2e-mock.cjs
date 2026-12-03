@@ -485,8 +485,13 @@ const mock = () => {
   await page.click('[data-solo-grp="0"]');
   await waitM(() => window.__mock.gains.every((g, c) => (c <= 1 ? g[2] === 0 : g[2] === 1 || c === 3 || c === 9)), null, 30000);
   await page.waitForSelector('[data-solo-grp="0"].on');
+  // Al cambiar de grupo nunca deben sonar ambos a la vez (antes se reactivaba todo entre medias)
+  await page.evaluate(() => { window.__overlap = 0; window.__ovT = setInterval(() => { const g = window.__mock.gains; if (g[0][2] === 0 && g[4][2] === 0) window.__overlap++; }, 2); });
   await page.click('[data-solo-grp="4"]');
   await waitM(() => window.__mock.gains[4][2] === 0 && window.__mock.gains[5][2] === 0 && window.__mock.gains[0][2] === 1, null, 30000);
+  const overlap = await page.evaluate(() => { clearInterval(window.__ovT); return window.__overlap; });
+  if (overlap) errors.push('Al cambiar de prueba sonaron a la vez el grupo anterior y el nuevo');
+  if (await page.evaluate(() => window.__mock.gains[3][2]) !== 1) errors.push('La salida 4 (silenciada por el usuario) se activó en la prueba');
   await page.click('#solo-all');
   await waitM(() => window.__mock.gains.slice(0, 8).every((g, c) => g[2] === 0 || c === 3), null, 30000);
   console.log('Probar parlantes: 1+2, luego 5+6, luego Todas: OK');
