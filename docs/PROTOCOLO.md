@@ -309,9 +309,9 @@ Ya confirmado:
 
 Pendiente:
 1. Si los `SET` se guardan solos al apagar el DSP o hace falta `PRESET_SAVE`.
-3. Si hay un **MTU** mayor de 20 bytes disponible (enviaría más rápido).
-5. Significado exacto de `site`/`side`, `mix gain`, `noise gate Thd`, `REMOUT` y `PRESET_COPY`.
-6. Tipos de banda de EQ distintos de 0.
+2. Si hay un **MTU** mayor de 20 bytes disponible (enviaría más rápido).
+3. Significado exacto de `site`/`side`, `mix gain`, `noise gate Thd`, `REMOUT` y `PRESET_COPY`.
+4. Tipos de banda de EQ distintos de 0.
 
 Cómo validarlo:
 - Con la propia web (modo "consola" que muestre las tramas en hexadecimal), o
