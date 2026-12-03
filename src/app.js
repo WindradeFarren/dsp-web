@@ -1126,7 +1126,7 @@ function renderHome() {
     ${commonGainHtml()}`);
   if (st.booster?.length) {
     parts.push(`<div class="section-title"><span>Tono rápido${helpBtn('booster')}</span></div>
-      <section class="card">${st.booster.map((b, i) => ctlHtml(`boost:${i}`, BOOST_NAMES[i] || `Banda ${i + 1}`, b.db)).join('')}</section>`);
+      <section class="card">${[...BOOST_ORDER.filter((i) => st.booster[i]), ...st.booster.map((_, i) => i).filter((i) => !BOOST_ORDER.includes(i))].map((i) => ctlHtml(`boost:${i}`, BOOST_NAMES[i] || `Banda ${i + 1}`, st.booster[i].db)).join('')}</section>`);
   }
   if (EQ.general) {
     parts.push(`<div class="section-title">Ecualizador <button class="linkbtn" data-go="eq">Editar</button></div>
@@ -1788,7 +1788,10 @@ function closeHelp() {
 // ---------------------------------------------------------------------------
 // Controles extra: subwoofer, tono rápido, retardos, Q, mezclador, puerta de ruido, atenuación
 // ---------------------------------------------------------------------------
-const BOOST_NAMES = ['Graves', 'Medios', 'Agudos', 'Subwoofer'];
+// Orden de las bandas en el DSP (comprobado a oído en el equipo real): 0 agudos, 1 medios, 2 graves, 3 subwoofer.
+const BOOST_NAMES = ['Agudos', 'Medios', 'Graves', 'Subwoofer'];
+// Orden en pantalla: de graves a agudos y el sub al final.
+const BOOST_ORDER = [2, 1, 0, 3];
 const fmtMs = (v) => `${msToCm(v)} cm · ${trimNum((+v).toFixed(2))} ms`;
 const DELAY_CM_MAX = 200;
 const inputName = (i) => S.model?.inputNames?.[i] || `Entrada ${+i + 1}`;

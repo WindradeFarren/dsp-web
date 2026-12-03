@@ -1305,7 +1305,7 @@ const HELP = {
   master: { t: 'Volumen maestro', b: '<p>Sube o baja todas las salidas a la vez, dentro del DSP. No cambia el equilibrio entre parlantes.</p><p>Lo normal es dejarlo fijo (por ejemplo en 0 dB) y usar el volumen del estéreo. Bájalo antes de hacer cambios grandes de filtros.</p>' },
   sub: { t: 'Nivel del subwoofer', b: '<p>Sube o baja juntas todas las salidas marcadas como <b>Subwoofer</b> (en tu equipo, las salidas 9 y 10), manteniendo la diferencia que haya entre ellas.</p><p>Es lo mismo que cambiar su ganancia en la pestaña Salidas, pero más a mano para ajustar el bajo según la canción.</p>' },
   gainmode: { t: 'Ajuste de todas las salidas', b: '<p><b>Sumar</b>: añade el mismo valor a la ganancia de cada salida en uso. Suben o bajan todas juntas y se conserva la diferencia entre ellas.</p><p><b>Igualar</b>: pone todas las salidas en uso exactamente en el valor elegido (se pierden las diferencias).</p><p>Las salidas marcadas como "Sin usar" no se tocan.</p>' },
-  booster: { t: 'Tono rápido (booster)', b: '<p>Cuatro controles de tono del propio DSP, de −6 a +6 dB, en pasos de 1 dB: graves, medios, agudos y subwoofer.</p><p>Se aplican además del ecualizador. Son útiles para retoques rápidos sin tocar la curva de EQ.</p><p>🔶 El orden de las bandas se dedujo de la app original; si al mover "Graves" cambian los agudos, avísame.</p>' },
+  booster: { t: 'Tono rápido (booster)', b: '<p>Cuatro controles de tono del propio DSP, de −6 a +6 dB, en pasos de 1 dB: graves, medios, agudos y subwoofer.</p><p>Se aplican además del ecualizador. Son útiles para retoques rápidos sin tocar la curva de EQ.</p>' },
   ab: { t: 'Comparar con y sin EQ', b: '<p>Desactiva momentáneamente el ecualizador de todas las salidas para comparar cómo suena sin él. Vuelve a pulsar <b>Con EQ</b> para recuperarlo.</p><p>No borra nada: tus curvas siguen guardadas. Mientras está "Sin EQ" no se puede editar la curva.</p><p>Los filtros de paso alto/bajo, la ganancia y el retardo siguen activos.</p>' },
   eqview: { t: 'Qué ecualizar', b: '<p><b>General</b>: una sola curva que se aplica a todas las salidas, cada una solo en las frecuencias de su tipo de parlante (por ejemplo, a un tweeter no le llegan los cambios de 60 Hz).</p><p><b>Salida N</b>: ajuste propio de una salida, que se suma al general. Sirve para corregir un parlante concreto.</p>' },
   eqmode: { t: 'Modo de arrastre', b: '<p><b>Cuerda</b>: al arrastrar un punto, los vecinos lo acompañan suavemente (curvas naturales). El ancho decide cuántos vecinos se mueven.</p><p><b>Una banda</b>: solo se mueve el punto que tocas.</p>' },
@@ -2454,7 +2454,7 @@ function renderHome() {
     ${commonGainHtml()}`);
   if (st.booster?.length) {
     parts.push(`<div class="section-title"><span>Tono rápido${helpBtn('booster')}</span></div>
-      <section class="card">${st.booster.map((b, i) => ctlHtml(`boost:${i}`, BOOST_NAMES[i] || `Banda ${i + 1}`, b.db)).join('')}</section>`);
+      <section class="card">${[...BOOST_ORDER.filter((i) => st.booster[i]), ...st.booster.map((_, i) => i).filter((i) => !BOOST_ORDER.includes(i))].map((i) => ctlHtml(`boost:${i}`, BOOST_NAMES[i] || `Banda ${i + 1}`, st.booster[i].db)).join('')}</section>`);
   }
   if (EQ.general) {
     parts.push(`<div class="section-title">Ecualizador <button class="linkbtn" data-go="eq">Editar</button></div>
@@ -3116,7 +3116,10 @@ function closeHelp() {
 // ---------------------------------------------------------------------------
 // Controles extra: subwoofer, tono rápido, retardos, Q, mezclador, puerta de ruido, atenuación
 // ---------------------------------------------------------------------------
-const BOOST_NAMES = ['Graves', 'Medios', 'Agudos', 'Subwoofer'];
+// Orden de las bandas en el DSP (comprobado a oído en el equipo real): 0 agudos, 1 medios, 2 graves, 3 subwoofer.
+const BOOST_NAMES = ['Agudos', 'Medios', 'Graves', 'Subwoofer'];
+// Orden en pantalla: de graves a agudos y el sub al final.
+const BOOST_ORDER = [2, 1, 0, 3];
 const fmtMs = (v) => `${msToCm(v)} cm · ${trimNum((+v).toFixed(2))} ms`;
 const DELAY_CM_MAX = 200;
 const inputName = (i) => S.model?.inputNames?.[i] || `Entrada ${+i + 1}`;
