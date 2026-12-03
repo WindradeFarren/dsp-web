@@ -84,15 +84,20 @@ const mock = () => {
   await page.click('#btn-connect');
   await page.waitForFunction(() => document.querySelector('#summary').textContent.includes('AK810'), null, { timeout: 15000 });
   await page.waitForFunction(() => document.querySelector('#log').textContent.includes('Lectura completa'), null, { timeout: 60000 });
+  page.on('dialog', (d) => d.accept());
+  await page.click('#btn-wtest');
+  await page.waitForFunction(() => document.querySelector('#log').textContent.includes('la escritura funciona'), null, { timeout: 15000 });
+  console.log('Prueba de escritura segura: OK');
   const res = await page.evaluate(() => ({
     summary: document.querySelector('#summary').innerText,
     state: document.querySelector('#state').innerText.slice(0, 1500),
     lastLog: [...document.querySelectorAll('.log-row')].slice(-1)[0].innerText,
     retry: document.querySelector('#log').textContent.includes('reintento 1'),
+    full: document.querySelector('#log').textContent.includes('0 sin respuesta'),
   }));
   console.log(res.summary, '\n---\n', res.state, '\n---\n', res.lastLog, '\nreintento visto:', res.retry);
   await page.screenshot({ path: path.resolve(__dirname, '../dist/captura-simulador.png'), fullPage: true });
   console.log('Errores de página:', errors.length ? errors : 'ninguno');
   await browser.close();
-  if (errors.length || !res.retry || !res.lastLog.includes('0 sin respuesta')) process.exit(1);
+  if (errors.length || !res.retry || !res.full) process.exit(1);
 })();

@@ -258,6 +258,24 @@ function startKeepAlive() {
 }
 function stopKeepAlive() { clearInterval(S.keepAlive); S.keepAlive = null; }
 
+// Escribe el MISMO volumen maestro que ya tiene el DSP: valida el formato de escritura
+// y la respuesta (ACK) sin cambiar nada audible.
+async function writeTest() {
+  const m = S.state.master;
+  if (!m) { log('ERR', 'Primero pulsa "Leer todo" para conocer el volumen actual.'); return; }
+  if (!confirm(`Se enviará al DSP el MISMO volumen maestro que ya tiene (${fmtDb(m.gainDb)}). No debería oírse ningún cambio. ¿Continuar?`)) return;
+  const before = { ...m };
+  const r = await transact(cmd.masterVolSet(S.proId, { gainDb: m.gainDb, mute: m.mute, phase: m.phase }), 'MASTERVOL_SET (mismo valor)');
+  if (!r) { log('ERR', 'El DSP no respondió a la escritura.'); return; }
+  log('OK', `Respuesta a la escritura: ${cmdLabel(r.cmd)}, payload [${toHex(r.payload)}]`);
+  const g = await transact(cmd.masterVolGet(S.proId), 'MASTERVOL_GET (verificación)');
+  if (g && g.decoded) {
+    const same = g.decoded.gainDb === before.gainDb && g.decoded.mute === before.mute;
+    log(same ? 'OK' : 'WARN', `Volumen tras la prueba: ${fmtDb(g.decoded.gainDb)} (antes ${fmtDb(before.gainDb)}). ${same ? 'Sin cambios: la escritura funciona.' : 'El valor cambió: revisa el registro.'}`);
+  }
+  renderAll();
+}
+
 async function sendRaw() {
   const c = parseInt($('raw-cmd').value.replace(/^0x/i, ''), 16);
   if (!(c >= 0 && c <= 0xffff)) { log('ERR', 'Código de comando inválido (usa hexadecimal, p. ej. 1001).'); return; }
@@ -321,7 +339,7 @@ function renderAll() {
   if (S.info) {
     idRows.push(['ProId', `0x${S.info.proId.toString(16).toUpperCase()} (${S.info.proId})`]);
     idRows.push(['Modelo', S.model ? `<b>${esc(S.model.name)}</b>` : '<span class="bad">No está en la tabla de la app</span>']);
-    idRows.push(['Firmware', esc(S.info.firmware)], ['Fecha firmware', esc(S.info.date)], ['Dirección', S.info.addr]);
+    idRows.push(['Firmware', esc(S.info.firmware)], ['Fecha firmware', esc(S.info.date)]);
   }
   if (S.wChar) {
     const p = S.wChar.properties;
@@ -332,6 +350,12 @@ function renderAll() {
     ? table(['Dato', 'Valor'], idRows)
     : '<p class="muted">Conecta el DSP para ver su identificación.</p>';
 
+  const warns = [];
+  (st.outModes || []).forEach((om, i) => {
+    if (om.spk === 4 && st.hpf?.[i]?.bypass) warns.push(`Salida ${i + 1} está configurada como <b>agudos</b> pero su <b>filtro paso alto está desactivado</b>: el tweeter recibe todas las frecuencias. Si no tiene un crossover pasivo, puede dañarse con volumen alto.`);
+    if (om.spk === 8 && st.lpf?.[i]?.bypass) warns.push(`Salida ${i + 1} es <b>subwoofer</b> pero su <b>filtro paso bajo está desactivado</b>.`);
+  });
+  if (warns.length) out.push(`<section class="card warn-card"><h3>Avisos sobre la configuración</h3><ul>${warns.map((w) => `<li>${w}</li>`).join('')}</ul></section>`);
   if (st.master) {
     const rows = [['Volumen maestro', `${fmtDb(st.master.gainDb)}${st.master.mute ? ' <span class="bad">(silenciado)</span>' : ''}`]];
     if (st.inSrc) rows.push(['Fuente principal', esc(INPUT_SOURCES[st.inSrc.main] ?? st.inSrc.main)], ['Fuente de mezcla', esc(INPUT_SOURCES[st.inSrc.mix] ?? st.inSrc.mix)]);
@@ -394,7 +418,7 @@ function updateButtons() {
   const on = !!S.wChar;
   $('btn-connect').hidden = on;
   $('btn-disconnect').hidden = !on;
-  for (const id of ['btn-read', 'btn-identify', 'btn-raw', 'opt-keepalive']) $(id).disabled = !on || (id !== 'opt-keepalive' && id !== 'btn-raw' && S.busy > 0);
+  for (const id of ['btn-read', 'btn-identify', 'btn-wtest', 'btn-raw', 'opt-keepalive']) $(id).disabled = !on || (id !== 'opt-keepalive' && id !== 'btn-raw' && S.busy > 0);
 }
 function errText(e) {
   return (e && (e.message || e.name)) || String(e);
@@ -421,6 +445,7 @@ function init() {
   $('btn-identify').addEventListener('click', () => identify().catch((e) => log('ERR', e.message)));
   $('btn-read').addEventListener('click', () => readAll().catch((e) => log('ERR', e.message)));
   $('btn-raw').addEventListener('click', sendRaw);
+  $('btn-wtest').addEventListener('click', () => writeTest().catch((e) => log('ERR', e.message)));
   $('opt-keepalive').addEventListener('change', (e) => (e.target.checked ? startKeepAlive() : stopKeepAlive()));
   $('opt-write').addEventListener('change', (e) => { S.writeMode = e.target.value; log('INFO', `Modo de escritura: ${e.target.value}`); });
   $('btn-clear').addEventListener('click', () => { $('log').innerHTML = ''; S.log = []; });

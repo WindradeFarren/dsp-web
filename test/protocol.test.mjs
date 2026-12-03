@@ -35,5 +35,5 @@ assert.throws(() => parseFrame(bad), /Checksum/);
 
 // Info del equipo
 const info = decode[CMD.DEV_INFO_GET](Uint8Array.from([0x01, 0xf1, 0x00, 1, 2, 3, 23, 5, 9]));
-assert.deepEqual(info, { proId: 0xf101, addr: 0, firmware: '1.2.3', date: '2023-5-9' });
+assert.deepEqual(info, { proId: 0xf101, seq: 0, firmware: '1.2.3', date: '2023-5-9' });
 console.log('OK: todas las pruebas pasan');

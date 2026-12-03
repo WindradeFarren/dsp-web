@@ -58,6 +58,9 @@ progress[hidden] { display: none; }
 .log-row .ts { opacity: .6; }
 .k-TX .kind { color: #60a5fa; } .k-RX .kind { color: #4ade80; } .k-ERR .kind, .k-ERR .txt { color: #f87171; }
 .k-WARN .kind { color: #fbbf24; } .k-OK .kind { color: #4ade80; } .k-RAW .kind { color: #a78bfa; } .k-INFO .kind { color: #94a3b8; }
+.warn-card { border-left: 5px solid var(--warn); }
+.warn-card ul { margin: 0; padding-left: 18px; }
+.warn-card li { margin-bottom: 6px; }
 .grid2 { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
 </style>
 </head>
@@ -86,10 +89,11 @@ progress[hidden] { display: none; }
         <button id="btn-disconnect" hidden>Desconectar</button>
         <button id="btn-identify">Identificar</button>
         <button id="btn-read" class="primary">Leer todo</button>
+        <button id="btn-wtest">Prueba de escritura segura</button>
       </div>
       <progress id="progress" hidden></progress>
       <div class="grid2" style="margin-top:10px">
-        <label><input type="checkbox" id="opt-all"> Mostrar todos los dispositivos</label>
+        <label><input type="checkbox" id="opt-all" checked> Mostrar todos los dispositivos</label>
         <label><input type="checkbox" id="opt-autoread" checked> Leer todo al conectar</label>
         <label><input type="checkbox" id="opt-keepalive"> Keep-alive cada 6 s</label>
         <label><input type="checkbox" id="opt-raw"> Ver paquetes BLE en bruto</label>

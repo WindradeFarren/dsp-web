@@ -212,7 +212,8 @@ const latin = (bytes) => new TextDecoder().decode(bytes).replace(/\0/g, '').trim
 
 export const decode = {
   [CMD.DEV_INFO_GET]: (p) => ({
-    proId: readU16(p, 0), addr: p[2],
+    // p[2] coincide con el contador de la cabecera de la respuesta (no es una dirección)
+    proId: readU16(p, 0), seq: p[2],
     firmware: `${p[3]}.${p[4]}.${p[5]}`, date: `20${p[6]}-${p[7]}-${p[8]}`,
   }),
   [CMD.PASSWORD_GET]: (p) => ({ password: latin(p.slice(0, 8)) }),

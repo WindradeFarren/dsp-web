@@ -102,7 +102,7 @@ Las respuestas a un *GET* usan **el mismo código** de comando y su payload tien
 |---|---|---|---|
 | `0x0001` | ACK | — | 🔶 `ErrType u16` |
 | `0x0002` | LINK_STATUS_GET (keep-alive) | vacío | (la app ignora el contenido) |
-| `0x0003` | DEV_INFO_GET | vacío, **ADDR = 0xFFFF** | `ProId u16, Addr u8, Ver1 u8, Ver2 u8, Ver3 u8, Año u8, Mes u8, Día u8` → firmware `Ver1.Ver2.Ver3`, fecha `20AA-MM-DD` |
+| `0x0003` | DEV_INFO_GET | vacío, **ADDR = 0xFFFF** | `ProId u16, Seq u8, Ver1 u8, Ver2 u8, Ver3 u8, Año u8, Mes u8, Día u8` → firmware `Ver1.Ver2.Ver3`, fecha `20AA-MM-DD`. La app lo llama "Addr", pero en el equipo real **`Seq` coincide con el contador de la cabecera** (0x01 en una prueba, 0x0A en otra) |
 | `0x0004` | DEV_INFO_SET | no usado por la app | — |
 | `0x0005` | PASSWORD_GET | vacío | 8 bytes ASCII (contraseña; vacía = sin contraseña) |
 | `0x0006` | PASSWORD_SET | 8 bytes | ACK |
@@ -293,6 +293,15 @@ Ya confirmado:
   `55 01 07 f1 03 00 09 00 | 07 f1 01 01 01 27 18 08 14 | aa fe` → ProId 0xF107, addr 1, firmware 1.1.39, fecha 2024-08-20.
 - ✅ Escritura en AE01: solo sin respuesta.
 - ✅ Keep-alive (`0x0002`): el DSP responde con payload de 1 byte `01`, p. ej. `55 03 07 f1 02 00 01 00 01 ff ff`.
+
+- ✅ **Lectura completa** (26 comandos GET, 0 fallos, unos 3,5 s): todos los formatos de respuesta coinciden con §3.
+  - `PRESET_NAME_MULTI_GET`: 8 presets × 21 bytes (len 169). Los nombres van rellenados con `00` o con espacios.
+  - `EQ_MULTI_GET`: len 252 = 4 + 31 × 8.
+  - `MIX_MULTI_GET`: len 151 = 1 + 10 × (1 + 14). Valores 0 o 100 (`0x64`) → confirma que son porcentajes.
+  - `OUTMODE_MULTI_GET`: los valores reales confirman `site`/`side`/`spk` (§4.4): agudos L/R, medio-graves L/R, traseros completos L/R, 2 sin usar y subwoofer L/R.
+  - ⚠️ `DELAY_MULTI_GET` devuelve **len 42** para 10 canales, cuando corresponderían 2 + 10 × 3 = 32. Los 30 primeros bytes tienen el formato esperado (3 bytes por canal) y **sobran 10 bytes**, aparentemente basura (`00 08 02 00 00 44 00 20 02 00`). La app original también los ignora. Leerlos como 4 bytes por canal daría valores absurdos. Confirmarlo cambiando un retardo.
+  - `REMOUT_GET`: `on = 5000`, `off = 20` (🔶 probablemente en ms).
+  - `NOISEGATE_GET`: `thd = −90`, activa.
 
 Pendiente:
 3. Si hay un **MTU** mayor de 20 bytes disponible (enviaría más rápido).
