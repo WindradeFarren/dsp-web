@@ -279,9 +279,10 @@ async function readAll() {
   initEqLayers();
   initScene();
   initGainLayer();
-  LINK.on = !!lsGet('link', false);
+  initLink();
   initAb();
   renderAll(); renderUI(); renderEq();
+  undoRebase();
 }
 
 function startKeepAlive() {
@@ -1337,17 +1338,20 @@ function renderControl() {
       ${p.todo.length ? `<button data-sugg="${i}">Aplicar</button>` : '<span style="color:var(--ok)">✓ aplicado</span>'}</div>` : '';
     return `<div class="out-card">${head}${gain}${dl}<div class="sep"></div>${xoBlock('hpf', i)}${xoBlock('lpf', i)}${sugg}</div>`;
   }).join('');
-  const pairs = pairOutputs(st.outModes, typeOf);
-  const pairList = Object.entries(pairs).filter(([a, b]) => +a < b).map(([a, b]) => `${+a + 1}+${b + 1}`);
   el.innerHTML = `<p class="note" style="margin:0 2px 12px">El volumen maestro sube o baja todo; la ganancia de cada salida equilibra unos parlantes con otros. Al elegir el tipo de parlante se proponen sus filtros. Baja el volumen antes de cambiar filtros.</p>
-    <section class="card"><div class="kv wide"><span>Enlazar izquierda y derecha${helpBtn('link')}</span><label class="switch"><input type="checkbox" id="opt-link"${LINK.on ? ' checked' : ''}${pairList.length ? '' : ' disabled'}> ${LINK.on ? 'Sí' : 'No'}</label></div>
-      <p class="note" style="margin-bottom:0">${pairList.length ? `Parejas: salidas ${pairList.join(', ')}.` : 'No hay parejas izquierda/derecha del mismo tipo.'}</p></section>
+    ${linkCardHtml()}
     ${toneHtml()}
     ${subCardHtml()}
     <section class="card"><div class="kv wide"><span>Alineación temporal y balance</span><button data-go="car">Abrir mapa</button></div>
       <p class="note" style="margin-bottom:0">En la pestaña Auto: retardos a partir de las distancias y balance/fader arrastrando un punto sobre el auto.</p></section>
     <div class="out-grid">${cards}</div>`;
   $('opt-link')?.addEventListener('change', (e) => setLink(e.target.checked));
+  const ml = $('opt-link');
+  if (ml?.dataset.mixed) ml.indeterminate = true;
+  el.querySelectorAll('[data-linkpair]').forEach((x) => x.addEventListener('change', (e) => {
+    const [a, b] = e.target.dataset.linkpair.split('-').map(Number);
+    setPairLink(a, b, e.target.checked);
+  }));
   bindTone(el);
   bindSubCard(el);
   el.querySelectorAll('[data-solo]').forEach((b) => b.addEventListener('click', () => toggleSolo(+b.dataset.solo).catch((er) => log('ERR', er.message))));
@@ -1855,7 +1859,124 @@ async function sendSet(frame, label) {
   if (r.cmd !== CMD.ACK) { log('WARN', `${label}: respuesta inesperada ${cmdLabel(r.cmd)}.`); return false; }
   if (r.payload[0]) { log('ERR', `${label}: el DSP devolvió el código de error ${r.payload[0]}.`); return false; }
   log('OK', `${label}: aplicado.`);
+  undoNote(frame, label);
   return true;
+}
+
+// ---------------------------------------------------------------------------
+// Deshacer: cada grupo de cambios seguidos (un arrastre, un botón que toca varias salidas…) es un paso.
+// Se guarda el estado completo antes del grupo y al deshacer se reenvía lo que cambió.
+// ---------------------------------------------------------------------------
+const UNDO = { stack: [], base: null, open: null, t: 0, restoring: false, busy: false };
+const UNDO_CMDS = new Set([CMD.MASTERVOL_SET, CMD.GAIN_SET, CMD.DELAY_SET, CMD.EQ_SET, CMD.EQ_MULTI_SET, CMD.HPF_SET, CMD.LPF_SET,
+  CMD.BOOSTER_SET, CMD.INSRC_SET, CMD.SRC_ATTEN_SET, CMD.MIX_SET, CMD.NOISEGATE_SET, CMD.REMOUT_SET]);
+const UNDO_GAP = 1500;
+const clone = (v) => (v == null ? v : JSON.parse(JSON.stringify(v)));
+function undoSnap() {
+  const st = S.state;
+  if (!st.gains) return null;
+  return {
+    dev: clone({ master: st.master, booster: st.booster, gains: st.gains, hpf: st.hpf, lpf: st.lpf, delays: st.delays, eq: st.eq, mix: st.mix, noiseGate: st.noiseGate, srcAtten: st.srcAtten, inSrc: st.inSrc, remote: st.remote }),
+    loc: clone({ general: EQ.general, own: EQ.own, types: EQ.types, offset: GAIN.offset, gown: GAIN.own, fade: SCENE.fade }),
+  };
+}
+function undoNote(frame, label) {
+  if (UNDO.restoring || AB.busy) return;
+  const c = frame[4] | (frame[5] << 8);
+  if (!UNDO_CMDS.has(c)) return;
+  if (!UNDO.open) UNDO.open = { label };
+  UNDO.open.label = label;
+  clearTimeout(UNDO.t);
+  UNDO.t = setTimeout(undoClose, UNDO_GAP);
+  renderUndo();
+}
+// Cierra el grupo de cambios en curso: el estado de antes queda en la pila.
+function undoClose() {
+  clearTimeout(UNDO.t);
+  if (UNDO.open && UNDO.base) {
+    UNDO.stack.push({ snap: UNDO.base, label: UNDO.open.label });
+    if (UNDO.stack.length > 30) UNDO.stack.shift();
+  }
+  UNDO.open = null;
+  UNDO.base = undoSnap();
+  renderUndo();
+}
+// Tras leer el DSP: el estado leído es el nuevo punto de partida (lo hecho antes se puede deshacer).
+function undoRebase() { if (UNDO.open) undoClose(); else UNDO.base = undoSnap(); renderUndo(); }
+const undoText = (l) => l.replace(/:.*$/, '').replace(/\s*\(.*\)\s*$/, '');
+function renderUndo() {
+  const b = $('undo-btn');
+  if (!b) return;
+  const top = UNDO.open ? { label: UNDO.open.label } : UNDO.stack[UNDO.stack.length - 1];
+  b.hidden = !top || !S.wChar;
+  b.disabled = UNDO.busy;
+  if (top) b.querySelector('span').textContent = UNDO.busy ? 'Deshaciendo…' : `Deshacer: ${undoText(top.label)}`;
+}
+async function undoLast() {
+  if (UNDO.busy || !S.wChar) return;
+  if (AB.off) { alert('Vuelve a "Con EQ" antes de deshacer.'); return; }
+  while (SL.d || EQ.syncing || GAIN.running) await sleep(60);
+  if (UNDO.open) undoClose();
+  const e = UNDO.stack.pop();
+  if (!e) { renderUndo(); return; }
+  UNDO.busy = true; UNDO.restoring = true; renderUndo();
+  let fails = 0;
+  try {
+    fails = await undoRestore(e.snap);
+  } finally {
+    UNDO.restoring = false; UNDO.busy = false;
+    UNDO.base = undoSnap();
+    renderAll(); renderUI(); renderEq(); renderUndo();
+  }
+  log(fails ? 'WARN' : 'OK', `Deshecho: ${e.label}${fails ? ` (${fails} errores)` : ''}.`);
+}
+async function undoRestore({ dev: d, loc: l }) {
+  const st = S.state, a = S.proId;
+  let fails = 0;
+  const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
+  const put = async (frame, label, apply) => { if (await sendSet(frame, `${label} (deshacer)`)) apply(); else fails++; };
+  // Capas locales primero, para que la ganancia propia y el EQ por capas queden coherentes.
+  EQ.general = l.general; lsSet('general', EQ.general);
+  EQ.types = l.types || {}; lsSet('types', EQ.types);
+  GAIN.offset = l.offset || 0; lsSet('gainOffset', GAIN.offset);
+  if (l.fade) setFadeState(l.fade);
+  if (d.master && !same(d.master, st.master)) await put(cmd.masterVolSet(a, d.master), 'Volumen maestro', () => { st.master = d.master; });
+  for (const [ch, g] of (d.gains || []).entries()) {
+    if (st.gains?.[ch] && !same(g, st.gains[ch])) await put(cmd.gainSet(a, ch, g), `Ganancia salida ${ch + 1}`, () => { st.gains[ch] = g; });
+  }
+  for (const k of ['hpf', 'lpf']) {
+    for (const [ch, f] of (d[k] || []).entries()) {
+      const c = st[k]?.[ch];
+      if (c && (c.fc !== f.fc || c.type !== f.type || c.bypass !== f.bypass)) {
+        await put(k === 'hpf' ? cmd.hpfSet(a, ch, f) : cmd.lpfSet(a, ch, f), `${k === 'hpf' ? 'Paso alto' : 'Paso bajo'} salida ${ch + 1}`, () => { st[k][ch] = f; });
+      }
+    }
+  }
+  for (const [ch, dl] of (d.delays || []).entries()) {
+    if (st.delays?.[ch] && !same(dl, st.delays[ch])) await put(cmd.delaySet(a, ch, dl), `Retardo salida ${ch + 1}`, () => { st.delays[ch] = dl; });
+  }
+  for (const [k, bands] of Object.entries(d.eq || {})) {
+    const ch = +k, cur = st.eq?.[ch];
+    if (!cur) continue;
+    for (const [i, b] of bands.entries()) {
+      if (cur[i] && (cur[i].fc !== b.fc || cur[i].q !== b.q)) await put(cmd.eqSet(a, ch, i, b), `EQ salida ${ch + 1} ${fmtHz(b.fc)}`, () => { cur[i] = { ...cur[i], fc: b.fc, q: b.q, gainDb: b.gainDb }; });
+    }
+    if (bands.some((b, i) => cur[i]?.gainDb !== b.gainDb) && !(await sendEqChannel(ch, bands.map((b) => b.gainDb)))) fails++;
+  }
+  for (const [i, b] of (d.booster || []).entries()) {
+    if (st.booster?.[i] && b.db !== st.booster[i].db) await put(cmd.boosterSet(a, i, b.db), `Tono ${BOOST_NAMES[i] || i}`, () => { st.booster[i] = b; });
+  }
+  for (const [ch, m] of (d.mix || []).entries()) {
+    if (st.mix?.[ch] && !same(m.gains, st.mix[ch].gains)) await put(cmd.mixSet(a, ch, m.gains), `Mezcla salida ${ch + 1}`, () => { st.mix[ch] = m; });
+  }
+  if (d.noiseGate && !same(d.noiseGate, st.noiseGate)) await put(cmd.noiseGateSet(a, d.noiseGate), 'Puerta de ruido', () => { st.noiseGate = d.noiseGate; });
+  if (d.srcAtten != null && d.srcAtten !== st.srcAtten) await put(cmd.srcAttenSet(a, d.srcAtten), 'Atenuación', () => { st.srcAtten = d.srcAtten; });
+  if (d.inSrc && !same(d.inSrc, st.inSrc)) await put(cmd.inSrcSet(a, d.inSrc.main, d.inSrc.mix), 'Fuente', () => { st.inSrc = d.inSrc; });
+  if (d.remote && !same(d.remote, st.remote)) await put(cmd.remoteDelaySet(a, d.remote), 'Remote', () => { st.remote = d.remote; });
+  EQ.own = l.own || {};
+  GAIN.own = l.gown || {};
+  if (fails) { deriveOwn(); deriveOwnGain(); }
+  return fails;
 }
 
 async function setMaster(change) {
@@ -2093,16 +2214,47 @@ async function setRemote(on, off) {
 // ---------------------------------------------------------------------------
 // Enlace izquierda/derecha
 // ---------------------------------------------------------------------------
-const LINK = { on: false };
-function partnerOf(ch) { return LINK.on ? pairOutputs(S.state.outModes, typeOf)[ch] : undefined; }
+// Enlace izquierda/derecha por pareja: cada pareja (p. ej. tweeters 1+2) se enlaza o no por separado;
+// el interruptor general las enlaza o separa todas.
+const LINK = { pairs: {}, def: false };
+const pairKey = (a, b) => `${Math.min(a, b)}-${Math.max(a, b)}`;
+const allPairs = () => Object.entries(pairOutputs(S.state.outModes, typeOf)).filter(([a, b]) => +a < b).map(([a, b]) => [+a, b]);
+const pairLinked = (a, b) => LINK.pairs[pairKey(a, b)] ?? LINK.def;
+function initLink() {
+  LINK.def = !!lsGet('link', false); // valor general de versiones anteriores
+  const p = lsGet('linkPairs', {});
+  LINK.pairs = p && typeof p === 'object' ? p : {};
+}
+function partnerOf(ch) {
+  const p = pairOutputs(S.state.outModes, typeOf)[ch];
+  return p != null && pairLinked(ch, p) ? p : undefined;
+}
 const withPartner = (ch) => { const p = partnerOf(ch); return p == null ? [ch] : [ch, p]; };
+const pairName = (a, b) => `${a + 1}+${b + 1} ${SPEAKER_TYPES[typeOf(a)]?.short || ''}`.trim();
 function setLink(on) {
-  LINK.on = on;
+  LINK.def = on;
   lsSet('link', on);
-  const pairs = pairOutputs(S.state.outModes, typeOf);
-  const list = Object.entries(pairs).filter(([a, b]) => +a < b).map(([a, b]) => `${+a + 1}+${b + 1}`);
+  LINK.pairs = {};
+  lsSet('linkPairs', LINK.pairs);
+  const list = allPairs().map(([a, b]) => `${a + 1}+${b + 1}`);
   log('INFO', on ? `Enlace izquierda/derecha activo${list.length ? `: salidas ${list.join(', ')}` : ' (no se encontraron parejas)'}.` : 'Enlace izquierda/derecha desactivado.');
   renderControl(); renderEq();
+}
+function setPairLink(a, b, on) {
+  LINK.pairs[pairKey(a, b)] = on;
+  lsSet('linkPairs', LINK.pairs);
+  log('INFO', `Salidas ${a + 1} y ${b + 1}: ${on ? 'enlazadas' : 'separadas'}.`);
+  renderControl(); renderEq();
+}
+function linkCardHtml() {
+  const pairs = allPairs();
+  if (!pairs.length) return `<section class="card"><div class="kv wide"><span>Enlazar izquierda y derecha${helpBtn('link')}</span><label class="switch"><input type="checkbox" id="opt-link" disabled> No</label></div>
+    <p class="note" style="margin-bottom:0">No hay parejas izquierda/derecha del mismo tipo.</p></section>`;
+  const on = pairs.filter(([a, b]) => pairLinked(a, b)).length;
+  const all = on === pairs.length;
+  return `<section class="card"><div class="kv wide"><span>Enlazar izquierda y derecha${helpBtn('link')}</span><label class="switch"><input type="checkbox" id="opt-link"${all ? ' checked' : ''}${on && !all ? ' data-mixed="1"' : ''}> ${all ? 'Todas' : on ? 'Algunas' : 'No'}</label></div>
+    <div class="link-pairs">${pairs.map(([a, b]) => `<label class="chip-check"><input type="checkbox" data-linkpair="${a}-${b}"${pairLinked(a, b) ? ' checked' : ''}> ${esc(pairName(a, b))}</label>`).join('')}</div>
+    <p class="note" style="margin-bottom:0">El interruptor enlaza o separa todas; cada pareja se puede cambiar por separado.</p></section>`;
 }
 
 // ---------------------------------------------------------------------------
@@ -2688,6 +2840,7 @@ function card(title, body, note) {
 }
 
 function renderAll() {
+  renderUndo();
   const st = S.state, out = [];
   // Identificación
   const idRows = [];
@@ -2819,6 +2972,10 @@ function init() {
   }
   bindControls();
   initRail();
+  $('undo-btn').addEventListener('click', () => undoLast().catch((e) => log('ERR', e.message)));
+  document.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z' && !e.target.matches?.('input, textarea, select')) { e.preventDefault(); undoLast().catch((er) => log('ERR', er.message)); }
+  });
   // Ayuda (?) — en captura para que no active la tarjeta o el control que la contiene
   document.addEventListener('click', (e) => {
     const h = e.target.closest?.('[data-help]');

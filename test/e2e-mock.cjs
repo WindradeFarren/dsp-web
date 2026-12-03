@@ -358,6 +358,31 @@ const mock = () => {
   await typeNum('gain:0', '-2');
   await waitM(() => [0, 1].every((c) => ((window.__mock.gains[c][0] | (window.__mock.gains[c][1] << 8)) << 16 >> 16) === -200));
   console.log('Enlace I/D: salidas 1 y 2 =', await gainOf(0), await gainOf(1));
+  // Enlace por pareja: separar 1+2 y mover la salida 1 no toca la 2; 3+4 sigue enlazada
+  console.log('Parejas:', await page.$$eval('[data-linkpair]', (els) => els.map((e) => e.dataset.linkpair + '=' + e.checked).join(' ')));
+  await page.waitForTimeout(1700); // cada cambio separado por una pausa = un paso de deshacer
+  await page.uncheck('[data-linkpair="0-1"]');
+  await typeNum('gain:0', '-3');
+  await waitM(() => ((window.__mock.gains[0][0] | (window.__mock.gains[0][1] << 8)) << 16 >> 16) === -300);
+  await page.waitForTimeout(1700);
+  const g45 = [await gainOf(4), await gainOf(5)];
+  await typeNum('gain:4', '-5');
+  await waitM(() => [4, 5].every((c) => ((window.__mock.gains[c][0] | (window.__mock.gains[c][1] << 8)) << 16 >> 16) === -500));
+  console.log('Enlace por pareja: 1 =', await gainOf(0), '· 2 =', await gainOf(1), '(separadas) · 5 y 6 =', await gainOf(4), await gainOf(5));
+  if (await gainOf(1) !== -2) errors.push('La pareja separada se movió');
+  if (!(await page.$eval('#opt-link', (el) => el.indeterminate))) errors.push('El interruptor general no muestra "algunas"');
+  // Deshacer: vuelve atrás el último cambio (5+6 a su valor anterior) y luego el de la salida 1
+  await page.waitForSelector('#undo-btn:not([hidden])');
+  console.log('Botón:', await page.$eval('#undo-btn', (el) => el.textContent.trim()));
+  await page.click('#undo-btn');
+  await waitM(([a, b]) => ((window.__mock.gains[4][0] | (window.__mock.gains[4][1] << 8)) << 16 >> 16) / 100 === a && ((window.__mock.gains[5][0] | (window.__mock.gains[5][1] << 8)) << 16 >> 16) / 100 === b, g45, 30000);
+  await page.waitForFunction(() => document.querySelector('#log').textContent.includes('Deshecho: Ganancia salida'), null, { timeout: 15000 });
+  await page.waitForTimeout(300);
+  await page.click('#undo-btn');
+  await waitM(() => ((window.__mock.gains[0][0] | (window.__mock.gains[0][1] << 8)) << 16 >> 16) === -200, null, 30000);
+  if (await gainOf(1) !== -2) errors.push('Deshacer tocó la salida 2');
+  console.log('Deshacer ×2: salidas 1, 2, 5, 6 =', await gainOf(0), await gainOf(1), await gainOf(4), await gainOf(5));
+  await page.check('#opt-link');
   // Retardo por salida en centímetros (50 cm = 1,46 ms)
   await typeNum('delay:4', '50');
   await waitM(() => (window.__mock.delays[4][0] | (window.__mock.delays[4][1] << 8)) === 146);
@@ -475,7 +500,7 @@ const mock = () => {
   // Tarjeta "Mi subwoofer" con la barra de desplazamiento, tal como se ve en pantalla
   await tab('out');
   await page.selectOption('#sub-model', 'pioneer-ts-wx130ea');
-  await page.$eval('#sub-card', (el) => el.scrollIntoView({ block: 'start' }));
+  await page.$eval('#opt-link', (el) => el.closest('.card').scrollIntoView({ block: 'start' }));
   await page.waitForTimeout(300);
   await page.screenshot({ path: path.resolve(__dirname, '../dist/iphone-sub.png') });
   await tab('home');
