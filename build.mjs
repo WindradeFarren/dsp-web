@@ -4,7 +4,7 @@ const strip = (f) => readFileSync(new URL(`./src/${f}`, import.meta.url), 'utf8'
   .replace(/^import\s[\s\S]*?from\s+'[^']+';\s*$/gm, '')
   .replace(/^export\s*\{[^}]*\};?\s*$/gm, '')
   .replace(/^export (const|function|class) /gm, '$1 ');
-const js = ['models.js', 'protocol.js', 'eqlogic.js', 'eqimport.js', 'autoeq.js', 'tuning.js', 'scene.js', 'help.js', 'app.js'].map(strip).join('\n');
+const js = ['models.js', 'protocol.js', 'eqlogic.js', 'eqimport.js', 'autoeq.js', 'tuning.js', 'scene.js', 'subs.js', 'help.js', 'app.js'].map(strip).join('\n');
 const html = readFileSync(new URL('./src/index.html', import.meta.url), 'utf8').replace('/*__APP__*/', () => js);
 mkdirSync(new URL('./dist/', import.meta.url), { recursive: true });
 writeFileSync(new URL('./dist/dsp-diagnostico.html', import.meta.url), html);

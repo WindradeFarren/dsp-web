@@ -32,6 +32,17 @@ body {
 }
 body.sheet-open { overflow: hidden; }
 
+/* Barra de desplazamiento a la derecha: una franja sin controles para subir y bajar */
+#rail { position: fixed; right: 0; top: calc(env(safe-area-inset-top) + 6px); bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 6px);
+  width: 30px; z-index: 15; touch-action: none; -webkit-user-select: none; user-select: none; }
+#rail::before { content: ""; position: absolute; top: 0; bottom: 0; left: 12px; width: 6px; border-radius: 3px; background: rgba(255, 255, 255, .08); }
+#rail-thumb { position: absolute; left: 3px; width: 24px; min-height: 48px; border-radius: 12px; }
+#rail-thumb::before { content: ""; position: absolute; top: 4px; bottom: 4px; left: 8px; width: 8px; border-radius: 4px; background: rgba(255, 255, 255, .45); }
+#rail.drag #rail-thumb::before { background: var(--accent); }
+#rail[hidden] { display: none; }
+body.has-rail .tab { padding-right: 44px; }
+body.has-rail .shelf { margin-right: -44px; padding-right: 44px; }
+
 /* Pestañas */
 .tab { max-width: 760px; margin: 0 auto; padding: calc(env(safe-area-inset-top) + 18px) 16px 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }
 .tab > *, #home, #control, #presets { min-width: 0; }
@@ -106,7 +117,7 @@ input[type=range].accent { --fill: var(--accent); }
   font-variant-numeric: tabular-nums; font-weight: 600; font-size: 15px; text-align: center;
 }
 /* Deslizador propio: rango completo; al dejar el dedo quieto, lupa y ajuste fino */
-.slider { position: relative; height: 34px; touch-action: none; cursor: pointer; outline: none; --p: 50%; -webkit-user-select: none; user-select: none; }
+.slider { position: relative; height: 34px; touch-action: pan-y; cursor: pointer; outline: none; --p: 50%; -webkit-user-select: none; user-select: none; }
 .sl-track { position: absolute; left: 14px; right: 14px; top: 50%; height: 6px; margin-top: -3px; border-radius: 3px; background: rgba(255, 255, 255, .18); overflow: hidden; }
 .sl-fill { height: 100%; width: var(--p); background: #fff; }
 .slider.accent .sl-fill { background: var(--accent); }
@@ -193,6 +204,9 @@ input[type=range].accent { --fill: var(--accent); }
 .out-head .muted { display: block; font-size: 13px; }
 .out-head .spk-type { margin-left: auto; max-width: 52%; font-size: 15px; }
 .sep { height: .5px; background: var(--sep); margin: 2px 0; }
+.sub-lim { margin: 8px 0 0; padding-left: 20px; font-size: 14px; color: var(--muted); line-height: 1.5; }
+.sub-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; margin-top: 10px; }
+.sub-f { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
 .kv { display: grid; grid-template-columns: 82px minmax(0, 1fr); gap: 10px; align-items: center; }
 .kv > span:first-child { color: var(--muted); font-size: 14px; }
 .kv.wide { grid-template-columns: minmax(0, 1fr) auto; margin: 4px 0; }
@@ -431,6 +445,7 @@ button.solo { padding: 6px 12px; font-size: 14px; }
     <div class="item"><span>Volver a leer la configuración</span><button id="btn-read" class="ghost">Leer</button></div>
     <div class="item"><label for="opt-autoread">Leer todo al conectar</label><input type="checkbox" id="opt-autoread" checked></div>
     <div class="item"><label for="opt-autoconn">Reconectar al abrir (si el navegador lo permite)</label><input type="checkbox" id="opt-autoconn" checked></div>
+    <div class="item"><label for="opt-rail">Barra de desplazamiento a la derecha</label><input type="checkbox" id="opt-rail" checked></div>
   </div>
   <div id="summary"></div>
   <details class="adv" id="adv">
@@ -488,6 +503,7 @@ button.solo { padding: 6px 12px; font-size: 14px; }
 </main>
 
 <!-- Barra de pestañas -->
+<div id="rail" hidden aria-hidden="true"><div id="rail-thumb"></div></div>
 <nav class="tabbar" aria-label="Secciones">
   <button data-tab="home" class="on"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 3.2 2.8 11a1 1 0 0 0 1.3 1.5l.9-.8V20a1 1 0 0 0 1 1h4.5v-5.5h3V21H18a1 1 0 0 0 1-1v-8.3l.9.8a1 1 0 0 0 1.3-1.5Z"/></svg>Inicio</button>
   <button data-tab="eq"><svg viewBox="0 0 24 24" fill="currentColor"><rect x="3" y="10" width="2.6" height="10" rx="1.3"/><rect x="8" y="4" width="2.6" height="16" rx="1.3"/><rect x="13" y="8" width="2.6" height="12" rx="1.3"/><rect x="18" y="13" width="2.6" height="7" rx="1.3"/></svg>EQ</button>

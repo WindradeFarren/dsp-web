@@ -14,6 +14,7 @@ import { parseEqText, toGraphicEq, interpLog } from './eqimport.js';
 import { pinkNoise, bandLevels, proposeCorrection, averageDb, TARGETS, MEAS_RANGE, CORR_MIN, CORR_MAX } from './autoeq.js';
 import { msToCm, cmToMs, delaysFromDistances, pairOutputs } from './tuning.js';
 import { CARS, CAR_KEYS, headPos, speakerPos, distanceCm, fadeArea, fadeDb, fadeText } from './scene.js';
+import { SUB_PROFILES, CUSTOM_DEFAULT, CUSTOM_RANGE, subProfile, eqCap, safeSubPlan } from './subs.js';
 import { HELP } from './help.js';
 
 const $ = (id) => document.getElementById(id);
@@ -357,7 +358,7 @@ function deriveOwn(chs) {
   }
 }
 function targetGains(ch) {
-  return S.state.eq[ch].map((b, i) => finalGain(EQ.own[ch][i], EQ.general[i] || 0, typeOf(ch), b.fc));
+  return S.state.eq[ch].map((b, i) => capEq(ch, b.fc, finalGain(EQ.own[ch][i], EQ.general[i] || 0, typeOf(ch), b.fc)));
 }
 
 // ---------------------------------------------------------------------------
@@ -384,6 +385,7 @@ async function syncEq() {
 }
 async function sendEqChannel(ch, gains) {
   const bands = S.state.eq[ch];
+  gains = gains.map((g, i) => capEq(ch, bands[i].fc, g));
   const changed = gains.map((g, i) => (g !== bands[i].gainDb ? i : -1)).filter((i) => i >= 0);
   if (!changed.length) return true;
   const useMulti = changed.length > 3 && EQ.multiOk !== false;
@@ -469,26 +471,139 @@ function drawEqGraph() {
   renderEqParam();
 }
 
+// ---------------------------------------------------------------------------
+// Toques seguros: en superficies que se arrastran (gráfico del EQ, mapa del auto) el dedo tiene
+// que quedarse quieto un instante antes de cambiar algo. Si se mueve enseguida, se desplaza la página.
+// ---------------------------------------------------------------------------
+const HOLD_MS = 220;
+const FLING = { raf: 0 };
+function stopFling() { cancelAnimationFrame(FLING.raf); FLING.raf = 0; }
+function fling(v) { // v en px/ms (positivo = el dedo bajó = la página sube)
+  stopFling();
+  let last = performance.now();
+  const step = (t) => {
+    const dt = Math.min(48, t - last); last = t;
+    window.scrollBy(0, -v * dt);
+    v *= Math.pow(0.996, dt);
+    if (Math.abs(v) > 0.02) FLING.raf = requestAnimationFrame(step); else FLING.raf = 0;
+  };
+  if (Math.abs(v) > 0.1) FLING.raf = requestAnimationFrame(step);
+}
+function touchGate(el, { begin, move, end, tap, immediate }) {
+  let g = null;
+  el.addEventListener('pointerdown', (e) => {
+    if (e.button > 0) return;
+    stopFling();
+    e.preventDefault();
+    try { el.setPointerCapture(e.pointerId); } catch { /* nada */ }
+    if (e.pointerType === 'mouse' || immediate?.(e)) {
+      g = { id: e.pointerId, mode: begin(e) ? 'drag' : 'tapwait', ev: e };
+      return;
+    }
+    g = { id: e.pointerId, mode: 'wait', x0: e.clientX, y0: e.clientY, y: e.clientY, t: performance.now(), v: 0, ev: e };
+    const gg = g;
+    gg.timer = setTimeout(() => {
+      if (g !== gg || gg.mode !== 'wait') return;
+      gg.mode = begin(gg.ev) ? 'drag' : 'tapwait';
+      if (gg.mode === 'drag') navigator.vibrate?.(10);
+    }, HOLD_MS);
+  });
+  el.addEventListener('pointermove', (e) => {
+    if (!g || e.pointerId !== g.id) return;
+    if (g.mode === 'drag') { move(e); return; }
+    if (g.mode === 'tapwait') return;
+    if (g.mode === 'wait') {
+      g.ev = e;
+      if (Math.hypot(e.clientX - g.x0, e.clientY - g.y0) <= 8) return;
+      clearTimeout(g.timer);
+      g.mode = 'scroll';
+    }
+    const now = performance.now(), dy = e.clientY - g.y, dt = Math.max(1, now - g.t);
+    window.scrollBy(0, -dy);
+    g.v = 0.7 * (dy / dt) + 0.3 * g.v;
+    g.y = e.clientY; g.t = now;
+  });
+  const fin = (e, cancel) => {
+    if (!g || e.pointerId !== g.id) return;
+    const gg = g; g = null;
+    clearTimeout(gg.timer);
+    if (gg.mode === 'drag') end(e);
+    else if (gg.mode === 'scroll') { if (performance.now() - gg.t < 80) fling(gg.v); }
+    else if (!cancel && tap) tap(gg.ev.type === 'pointermove' ? e : gg.ev);
+  };
+  el.addEventListener('pointerup', (e) => fin(e, false));
+  el.addEventListener('pointercancel', (e) => fin(e, true));
+}
+
+// Barra de desplazamiento a la derecha (se puede quitar en Ajustes).
+const RAIL = { drag: null };
+const railOn = () => { try { return localStorage.getItem('dsp-web:opt-rail') !== '0'; } catch { return true; } };
+function updateRail() {
+  const rail = $('rail'), th = $('rail-thumb');
+  if (!rail) return;
+  const on = railOn();
+  document.body.classList.toggle('has-rail', on);
+  const doc = document.documentElement, max = doc.scrollHeight - window.innerHeight;
+  rail.hidden = !on || max < 8;
+  if (rail.hidden) return;
+  const h = rail.clientHeight, tH = Math.max(48, h * window.innerHeight / doc.scrollHeight);
+  th.style.height = `${tH}px`;
+  th.style.top = `${(h - tH) * clamp(window.scrollY / max, 0, 1)}px`;
+}
+function initRail() {
+  const rail = $('rail'), th = $('rail-thumb');
+  if (!rail) return;
+  let queued = false;
+  const later = () => { if (!queued) { queued = true; requestAnimationFrame(() => { queued = false; updateRail(); }); } };
+  window.addEventListener('scroll', later, { passive: true });
+  window.addEventListener('resize', later);
+  new MutationObserver(later).observe(document.body, { childList: true, subtree: true });
+  $('opt-rail')?.addEventListener('change', () => setTimeout(updateRail, 0));
+  rail.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    stopFling();
+    const r = th.getBoundingClientRect();
+    if (e.clientY >= r.top && e.clientY <= r.bottom) {
+      RAIL.drag = { id: e.pointerId, off: e.clientY - r.top };
+      rail.setPointerCapture(e.pointerId);
+      rail.classList.add('drag');
+    } else {
+      // Tocar encima o debajo de la barra: una pantalla arriba o abajo.
+      window.scrollBy({ top: (e.clientY < r.top ? -1 : 1) * window.innerHeight * 0.8, behavior: 'smooth' });
+    }
+  });
+  rail.addEventListener('pointermove', (e) => {
+    const d = RAIL.drag;
+    if (!d || e.pointerId !== d.id) return;
+    const rr = rail.getBoundingClientRect(), tH = th.offsetHeight;
+    const f = clamp((e.clientY - d.off - rr.top) / Math.max(1, rr.height - tH), 0, 1);
+    window.scrollTo(0, f * (document.documentElement.scrollHeight - window.innerHeight));
+  });
+  const end = (e) => { if (RAIL.drag?.id === e.pointerId) { RAIL.drag = null; rail.classList.remove('drag'); } };
+  rail.addEventListener('pointerup', end);
+  rail.addEventListener('pointercancel', end);
+  updateRail();
+}
+
 function eqPointer(svg) {
   let drag = null;
   const toSvg = (ev) => {
     const r = svg.getBoundingClientRect();
     return { x: ((ev.clientX - r.left) / r.width) * G.W, y: ((ev.clientY - r.top) / r.height) * G.H };
   };
-  svg.addEventListener('pointerdown', (ev) => {
+  const begin = (ev) => {
     const { vis, x, lo, hi, ph } = eqGeom();
-    if (!vis.length || AB.off) return;
+    if (!vis.length || AB.off) return false;
     const p = toSvg(ev);
     let best = 0;
     vis.forEach((_, k) => { if (Math.abs(x(k) - p.x) < Math.abs(x(best) - p.x)) best = k; });
     EQ.sel = vis[best];
     const allowed = eqFreqs().map((_, i) => vis.includes(i));
     drag = { id: ev.pointerId, y0: p.y, start: eqLayer().slice(), idx: vis[best], allowed, scale: (hi - lo) / ph, lo, hi, moved: false };
-    svg.setPointerCapture(ev.pointerId);
     drawEqGraph();
-    ev.preventDefault();
-  });
-  svg.addEventListener('pointermove', (ev) => {
+    return true;
+  };
+  const move = (ev) => {
     if (!drag || ev.pointerId !== drag.id) return;
     const p = toSvg(ev);
     const target = drag.start[drag.idx] + (drag.y0 - p.y) * drag.scale;
@@ -497,15 +612,15 @@ function eqPointer(svg) {
     const layer = eqLayer();
     next.forEach((g, i) => { if (layer[i] !== g) { layer[i] = g; drag.moved = true; } });
     drawEqGraph();
-  });
+  };
   const end = (ev) => {
     if (!drag || ev.pointerId !== drag.id) return;
     const moved = drag.moved;
     drag = null;
     if (moved) commitEqLayer();
   };
-  svg.addEventListener('pointerup', end);
-  svg.addEventListener('pointercancel', end);
+  // Con el dedo: mantener presionado un instante para arrastrar; un deslizamiento rápido desplaza la página.
+  touchGate(svg, { begin, move, end, tap: (ev) => { if (begin(ev)) end(ev); } });
 }
 
 // Guarda la capa editada y manda al DSP las salidas afectadas.
@@ -664,6 +779,7 @@ async function setGain(ch, change, linked = true, render = true) {
     if (!S.state.gains[c]) continue;
     const g = { ...S.state.gains[c], ...change };
     if (own != null && c !== ch) g.gainDb = finalChannelGain(own, layerOf(c));
+    if (change.gainDb !== undefined) g.gainDb = Math.min(g.gainDb, gainCap(c));
     const what = change.mute !== undefined ? (g.mute ? 'silenciar' : 'quitar silencio') : change.phase180 !== undefined ? (g.phase180 ? 'fase invertida' : 'fase normal') : fmtDb(g.gainDb);
     if (await sendSet(cmd.gainSet(S.proId, c, g), `Ganancia salida ${c + 1}: ${what}${c !== ch ? ' (enlazada)' : ''}`)) {
       S.state.gains[c] = g;
@@ -687,7 +803,7 @@ async function applyGainOffset() {
       again = false;
       for (const [ch, g] of (S.state.gains || []).entries()) {
         if (!inUse(ch)) continue;
-        const t = finalChannelGain(GAIN.own[ch] ?? g.gainDb, layerOf(ch));
+        const t = Math.min(finalChannelGain(GAIN.own[ch] ?? g.gainDb, layerOf(ch)), gainCap(ch));
         if (t === g.gainDb) continue;
         const ng = { ...g, gainDb: t };
         const parts = [GAIN.offset && `común ${fmtDb(GAIN.offset)}`, balanceOf(ch) && `balance ${fmtDb(balanceOf(ch))}`].filter(Boolean);
@@ -758,7 +874,7 @@ function rawSpec(key) {
   if (k === 'level') return { title: 'Todas las salidas en', min: GAIN_MIN, max: GAIN_MAX, fmt: fmtDb, get: levelValue, send: setAllLevel };
   if (k === 'gain') {
     const ch = +arg;
-    return { title: `Ganancia salida ${ch + 1}`, min: GAIN_MIN, max: GAIN_MAX, fmt: fmtDb, get: () => S.state.gains[ch].gainDb, send: (v) => setGain(ch, { gainDb: v }) };
+    return { title: `Ganancia salida ${ch + 1}`, min: GAIN_MIN, max: gainCap(ch), fmt: fmtDb, get: () => S.state.gains[ch].gainDb, send: (v) => setGain(ch, { gainDb: v }) };
   }
   if (k === 'eqband') {
     if (EQ.sel == null) return null;
@@ -873,8 +989,12 @@ function sliderDown(e) {
   const cur = currentValue(key);
   const thumbX = r.left + SL_PAD + clamp((cur - spec.min) / span, 0, 1) * w;
   const onThumb = Math.abs(e.clientX - thumbX) < 26;
-  const d = SL.d = { el, key, spec, id: e.pointerId, r, w, span, fine: false, grab: onThumb ? e.clientX - thumbX : 0, x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, timer: null };
+  const d = SL.d = { el, key, spec, id: e.pointerId, r, w, span, fine: false, grab: onThumb ? e.clientX - thumbX : 0, x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, x0: e.clientX, y0: e.clientY, timer: null };
   d.valAt = (x) => spec.min + clamp((x - d.grab - r.left - SL_PAD) / w, 0, 1) * span;
+  // Con el dedo, el valor no cambia hasta que se arrastra de lado: un toque o un deslizamiento
+  // vertical (para desplazar la página) no lo modifica.
+  d.pending = e.pointerType !== 'mouse';
+  if (d.pending) { d.onThumb = onThumb; armHold(d); return; }
   el.setPointerCapture?.(e.pointerId);
   el.focus({ preventScroll: true });
   if (!onThumb) changeValue(key, d.valAt(e.clientX), spec.coarse);
@@ -882,10 +1002,22 @@ function sliderDown(e) {
   loupeShow(d, e.clientX);
   e.preventDefault();
 }
+// Paso de "esperando" a "arrastrando" en pantallas táctiles.
+function sliderActivate(d) {
+  d.pending = false;
+  try { d.el.setPointerCapture?.(d.id); } catch { /* el puntero ya terminó */ }
+  if (!d.onThumb) changeValue(d.key, d.valAt(d.x), d.spec.coarse);
+}
 function armHold(d) {
   clearTimeout(d.timer);
   d.timer = setTimeout(() => {
     if (SL.d !== d) return;
+    if (d.pending) {
+      // Mantener el dedo quieto sobre el botón del deslizador activa el ajuste fino.
+      if (!d.onThumb) return;
+      d.pending = false;
+      try { d.el.setPointerCapture?.(d.id); } catch { /* nada */ }
+    }
     d.fine = true; d.ax = d.x; d.av = currentValue(d.key);
     navigator.vibrate?.(10);
     loupeShow(d, d.x);
@@ -895,6 +1027,16 @@ function sliderMove(e) {
   const d = SL.d;
   if (!d || e.pointerId !== d.id) return;
   d.x = e.clientX;
+  if (d.pending) {
+    const dx = Math.abs(e.clientX - d.x0), dy = Math.abs(e.clientY - d.y0);
+    if (dy > 8 && dy >= dx) { clearTimeout(d.timer); SL.d = null; return; } // desplazamiento vertical
+    if (dx <= 8) return;
+    sliderActivate(d);
+    d.sx = e.clientX; d.sy = e.clientY;
+    armHold(d);
+    loupeShow(d, e.clientX);
+    return;
+  }
   let v;
   if (d.fine) v = d.av + ((e.clientX - d.ax) / d.w) * d.span / 10;
   else {
@@ -910,7 +1052,7 @@ function sliderUp(e) {
   clearTimeout(d.timer);
   SL.d = null;
   $('loupe').hidden = true;
-  flush(d.key);
+  if (!d.pending) flush(d.key);
 }
 
 // Número escribible
@@ -1032,6 +1174,7 @@ function showTab(name) {
   for (const t of TABS) $(`tab-${t}`).hidden = t !== name;
   document.querySelectorAll('.tabbar button').forEach((b) => b.classList.toggle('on', b.dataset.tab === name));
   window.scrollTo(0, 0);
+  updateRail();
   try { localStorage.setItem('dsp-web:tab', name); } catch { /* sin almacenamiento */ }
   if (name === 'eq') drawEqGraph();
 }
@@ -1200,11 +1343,13 @@ function renderControl() {
     <section class="card"><div class="kv wide"><span>Enlazar izquierda y derecha${helpBtn('link')}</span><label class="switch"><input type="checkbox" id="opt-link"${LINK.on ? ' checked' : ''}${pairList.length ? '' : ' disabled'}> ${LINK.on ? 'Sí' : 'No'}</label></div>
       <p class="note" style="margin-bottom:0">${pairList.length ? `Parejas: salidas ${pairList.join(', ')}.` : 'No hay parejas izquierda/derecha del mismo tipo.'}</p></section>
     ${toneHtml()}
+    ${subCardHtml()}
     <section class="card"><div class="kv wide"><span>Alineación temporal y balance</span><button data-go="car">Abrir mapa</button></div>
       <p class="note" style="margin-bottom:0">En la pestaña Auto: retardos a partir de las distancias y balance/fader arrastrando un punto sobre el auto.</p></section>
     <div class="out-grid">${cards}</div>`;
   $('opt-link')?.addEventListener('change', (e) => setLink(e.target.checked));
   bindTone(el);
+  bindSubCard(el);
   el.querySelectorAll('[data-solo]').forEach((b) => b.addEventListener('click', () => toggleSolo(+b.dataset.solo).catch((er) => log('ERR', er.message))));
   el.querySelectorAll('.spk-type').forEach((x) => x.addEventListener('change', (e) => setSpeakerType(+e.target.dataset.ch, e.target.value)));
   el.querySelectorAll('.ch-mute').forEach((x) => x.addEventListener('change', (e) => setGain(+e.target.dataset.ch, { mute: e.target.checked })));
@@ -1637,7 +1782,7 @@ async function applySnapshot(p, slot = null) {
     const c = p.channels[ch];
     if (c.hpf && !(await sendSet(cmd.hpfSet(S.proId, ch, c.hpf), `Paso alto salida ${ch + 1}`))) fails++;
     if (c.lpf && !(await sendSet(cmd.lpfSet(S.proId, ch, c.lpf), `Paso bajo salida ${ch + 1}`))) fails++;
-    if (c.gain && !(await sendSet(cmd.gainSet(S.proId, ch, c.gain), `Ganancia salida ${ch + 1}`))) fails++;
+    if (c.gain && !(await sendSet(cmd.gainSet(S.proId, ch, { ...c.gain, gainDb: Math.min(c.gain.gainDb, gainCap(ch)) }), `Ganancia salida ${ch + 1}`))) fails++;
     if (c.delay && S.state.delays?.[ch] && !(await sendSet(cmd.delaySet(S.proId, ch, { ...S.state.delays[ch], ...c.delay }), `Retardo salida ${ch + 1}`))) fails++;
     if (c.eq?.length === S.state.eq?.[ch]?.length) {
       c.eq.forEach((b, i) => { S.state.eq[ch][i].q = b.q; S.state.eq[ch][i].fc = b.fc; });
@@ -1735,6 +1880,9 @@ async function onXoverChange(e) {
     const why = v.bypass ? 'desactivar el paso alto' : `bajar el paso alto a ${fmtHz(v.fc)}`;
     if (!confirm(`La salida ${ch + 1} es un tweeter. ${why[0].toUpperCase() + why.slice(1)} deja pasar graves y puede dañarlo. ¿Continuar?`)) { renderControl(); return; }
   }
+  const sp = subProf();
+  if (kind === 'hpf' && sp && isSubCh(ch) && (v.bypass || v.fc < sp.hpf)
+    && !confirm(`El perfil "${sp.name}" pide un paso alto de al menos ${sp.hpf} Hz: por debajo el sub se esfuerza y se calienta sin sonar más. ¿Continuar igualmente?`)) { renderControl(); return; }
   const name = kind === 'hpf' ? 'Paso alto' : 'Paso bajo';
   const label = `${name} salida ${ch + 1}: ${v.bypass ? 'OFF' : `${fmtHz(v.fc)} ${XOVER_TYPES[v.type]}`}`;
   for (const c of withPartner(ch)) {
@@ -1802,13 +1950,80 @@ const inputName = (i) => S.model?.inputNames?.[i] || `Entrada ${+i + 1}`;
 const subOutputs = () => (S.state.gains || []).map((_, ch) => ch).filter((ch) => typeOf(ch) === 'sub');
 const subLevel = () => Math.max(...subOutputs().map((ch) => S.state.gains[ch].gainDb));
 
+// ---------------------------------------------------------------------------
+// Mi subwoofer: perfil con parámetros seguros. Mientras hay uno elegido, la app no deja pasar
+// sus límites en las salidas de subwoofer (ganancia, EQ y tono rápido "Subwoofer").
+// ---------------------------------------------------------------------------
+const BOOST_SUB = 3;
+const subKey = () => lsGet('subModel', 'none');
+const subProf = () => subProfile(subKey(), lsGet('subCustom', {}));
+const isSubCh = (ch) => typeOf(ch) === 'sub';
+const gainCap = (ch) => { const p = subProf(); return p && isSubCh(ch) ? p.gainMax : GAIN_MAX; };
+const boostCap = (idx) => { const p = subProf(); return p && idx === BOOST_SUB && subOutputs().length ? p.boosterMax : 6; };
+const capEq = (ch, fc, g) => { const p = subProf(); return p && isSubCh(ch) ? Math.min(g, eqCap(p, fc)) : g; };
+function subCardHtml() {
+  if (!subOutputs().length) return '';
+  const key = subKey(), p = subProf(), custom = key === 'custom';
+  const opts = [['none', 'Sin perfil (sin límites)'], ...Object.entries(SUB_PROFILES).map(([k, v]) => [k, v.name]), ['custom', 'Otro (personalizado)']]
+    .map(([k, n]) => `<option value="${k}"${k === key ? ' selected' : ''}>${esc(n)}</option>`).join('');
+  const field = (k, label, unit) => `<label class="sub-f">${label}<span class="num-field"><input class="num" data-subc="${k}" value="${p[k]}" inputmode="numeric" enterkeyhint="done"><span class="unit">${unit}</span></span></label>`;
+  const limits = p && (custom
+    ? `<div class="sub-fields">${field('hpf', 'Paso alto', 'Hz')}${field('lpf', 'Paso bajo', 'Hz')}${field('eqMax', 'EQ máx.', 'dB')}${field('gainMax', 'Ganancia máx.', 'dB')}${field('boosterMax', 'Tono sub máx.', 'dB')}</div>`
+    : `<ul class="sub-lim"><li>Paso alto (subsónico) ${p.hpf} Hz · paso bajo ${p.lpf} Hz</li><li>EQ: sin refuerzo bajo ${p.hpf} Hz; máximo ${fmtDb(p.eqMax)} por encima</li><li>Ganancia de la salida: máximo ${fmtDb(p.gainMax)}</li><li>Tono rápido "Subwoofer": máximo ${fmtDb(p.boosterMax)}</li></ul>`);
+  const tips = p?.tips?.length ? `<p class="note"><b>En el propio sub:</b></p><ul class="sub-lim">${p.tips.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>` : '';
+  return `<section class="card" id="sub-card">
+    <div class="kv wide"><span>Mi subwoofer${helpBtn('subprofile')}</span><select id="sub-model" aria-label="Modelo de subwoofer">${opts}</select></div>
+    ${p ? `<p class="note">${esc(p.desc)}</p>${limits}
+      <div class="row" style="margin-top:10px"><button id="sub-apply" class="primary">Aplicar parámetros seguros</button></div>
+      <p class="note">Se aplican a las salidas ${subOutputs().map((c) => c + 1).join(' y ')}. Mientras este perfil esté elegido, la app no deja pasar estos límites.</p>${tips}`
+    : '<p class="note" style="margin-bottom:0">Elige tu subwoofer para aplicar filtros, EQ y ganancias que no lo calienten.</p>'}
+  </section>`;
+}
+function bindSubCard(el) {
+  el.querySelector('#sub-model')?.addEventListener('change', (e) => { lsSet('subModel', e.target.value); renderUI(); renderEq(); });
+  el.querySelectorAll('[data-subc]').forEach((x) => x.addEventListener('change', (e) => {
+    const c = { ...(lsGet('subCustom', {}) || {}), [e.target.dataset.subc]: parseNum(e.target.value) };
+    lsSet('subCustom', c);
+    renderUI(); renderEq();
+  }));
+  el.querySelector('#sub-apply')?.addEventListener('click', () => applySafeSub().catch((e) => log('ERR', e.message)));
+}
+async function applySafeSub() {
+  const p = subProf(), chs = subOutputs();
+  if (!p || !chs.length) return;
+  if (!confirm(`Se aplicarán los parámetros seguros de "${p.name}" a las salidas ${chs.map((c) => c + 1).join(' y ')}: paso alto ${p.hpf} Hz, paso bajo ${p.lpf} Hz, EQ limitado, ganancia máx. ${fmtDb(p.gainMax)} y tono "Subwoofer" máx. ${fmtDb(p.boosterMax)}. ¿Continuar?`)) return;
+  let fails = 0;
+  const st = S.state;
+  for (const ch of chs) {
+    const plan = safeSubPlan(p, { eq: st.eq?.[ch], gainDb: st.gains?.[ch]?.gainDb }, TYPE_LR24);
+    for (const k of ['hpf', 'lpf']) {
+      if (!st[k]?.[ch] || sameFilter(st[k][ch], plan[k])) continue;
+      const frame = k === 'hpf' ? cmd.hpfSet(S.proId, ch, plan[k]) : cmd.lpfSet(S.proId, ch, plan[k]);
+      if (await sendSet(frame, `${k === 'hpf' ? 'Paso alto' : 'Paso bajo'} salida ${ch + 1}: ${fmtHz(plan[k].fc)} ${XOVER_TYPES[plan[k].type]} (sub seguro)`)) st[k][ch] = { ch, ...plan[k], typeName: XOVER_TYPES[plan[k].type] };
+      else fails++;
+    }
+    if (st.gains?.[ch] && plan.gainDb !== st.gains[ch].gainDb) {
+      const g = { ...st.gains[ch], gainDb: plan.gainDb };
+      if (await sendSet(cmd.gainSet(S.proId, ch, g), `Ganancia salida ${ch + 1}: ${fmtDb(g.gainDb)} (sub seguro)`)) { st.gains[ch] = g; GAIN.own[ch] = round01(g.gainDb - layerOf(ch)); } else fails++;
+    }
+    if (st.eq?.[ch]) {
+      if (!(await sendEqChannel(ch, plan.eq))) fails++;
+      deriveOwn([ch]);
+    }
+  }
+  const b = st.booster?.[BOOST_SUB];
+  if (b && b.db > p.boosterMax) await setBooster(BOOST_SUB, p.boosterMax);
+  log(fails ? 'WARN' : 'OK', `Parámetros seguros de "${p.name}" aplicados${fails ? ` con ${fails} errores` : ''}.`);
+  renderAll(); renderUI(); renderEq();
+}
+
 function extraSpec(k, a, b) {
   const st = S.state;
   switch (k) {
     case 'sub':
-      return subOutputs().length ? { title: 'Nivel del subwoofer', min: GAIN_MIN, max: GAIN_MAX, fmt: fmtDb, get: subLevel, send: setSubLevel } : null;
+      return subOutputs().length ? { title: 'Nivel del subwoofer', min: GAIN_MIN, max: Math.min(...subOutputs().map(gainCap)), fmt: fmtDb, get: subLevel, send: setSubLevel } : null;
     case 'boost':
-      return st.booster?.[a] ? { title: `Tono: ${BOOST_NAMES[a] || `banda ${+a + 1}`}`, min: -6, max: 6, dec: 0, step: 1, coarse: 1, fmt: fmtDb, get: () => st.booster[a].db, send: (v) => setBooster(+a, v) } : null;
+      return st.booster?.[a] ? { title: `Tono: ${BOOST_NAMES[a] || `banda ${+a + 1}`}`, min: -6, max: boostCap(+a), dec: 0, step: 1, coarse: 1, fmt: fmtDb, get: () => st.booster[a].db, send: (v) => setBooster(+a, v) } : null;
     case 'delay':
       // Se ajusta en centímetros de distancia (hasta 2 m); al DSP se envía en ms.
       return st.delays?.[a] ? { title: `Retardo salida ${+a + 1}`, min: 0, max: Math.max(DELAY_CM_MAX, msToCm(st.delays[a].ms)), unit: 'cm', dec: 0, step: 1, coarse: 1, signed: false, fmt: (v) => fmtMs(cmToMs(v)), get: () => msToCm(st.delays[a].ms), send: (v) => setDelay(+a, cmToMs(v)) } : null;
@@ -1829,7 +2044,7 @@ function extraSpec(k, a, b) {
 async function setSubLevel(v) {
   const delta = v - subLevel();
   for (const ch of subOutputs()) {
-    const g = S.state.gains[ch], t = round01(clamp(g.gainDb + delta, GAIN_MIN, GAIN_MAX));
+    const g = S.state.gains[ch], t = round01(clamp(g.gainDb + delta, GAIN_MIN, gainCap(ch)));
     if (t === g.gainDb) continue;
     const ng = { ...g, gainDb: t };
     if (await sendSet(cmd.gainSet(S.proId, ch, ng), `Subwoofer: salida ${ch + 1} ${fmtDb(t)}`)) {
@@ -1840,6 +2055,7 @@ async function setSubLevel(v) {
   renderAll(); renderUI();
 }
 async function setBooster(idx, db) {
+  db = Math.min(db, boostCap(idx));
   if (await sendSet(cmd.boosterSet(S.proId, idx, db), `Tono ${BOOST_NAMES[idx] || idx}: ${fmtDb(db)}`)) S.state.booster[idx] = { ...S.state.booster[idx], db };
   renderAll(); renderHome();
 }
@@ -2117,25 +2333,29 @@ function mapPointer(svg) {
     const a = fadeArea(SCENE.car);
     return { x: (pt.x - (a.x0 + a.x1) / 2) / ((a.x1 - a.x0) / 2), y: (pt.y - (a.y0 + a.y1) / 2) / ((a.y1 - a.y0) / 2) };
   };
-  svg.addEventListener('pointerdown', (e) => {
-    if (SCENE.mode === 'dist') {
-      const g = e.target.closest('[data-spk]');
-      if (g) { const inp = document.querySelector(`[data-dist="${g.dataset.spk}"]`); inp?.focus(); inp?.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
-      return;
-    }
-    e.preventDefault();
+  const begin = (e) => {
+    if (SCENE.mode === 'dist') return false;
     SCENE.drag = e.pointerId;
-    svg.setPointerCapture(e.pointerId);
     setFade(toFade(e));
-  });
-  svg.addEventListener('pointermove', (e) => { if (SCENE.drag === e.pointerId) setFade(toFade(e)); });
+    return true;
+  };
+  const move = (e) => { if (SCENE.drag === e.pointerId) setFade(toFade(e)); };
   const end = (e) => {
     if (SCENE.drag !== e.pointerId) return;
     SCENE.drag = null;
     if (SCENE.stale) { SCENE.stale = false; renderScene(); }
   };
-  svg.addEventListener('pointerup', end);
-  svg.addEventListener('pointercancel', end);
+  const tap = (e) => {
+    if (SCENE.mode === 'dist') {
+      const g = e.target.closest?.('[data-spk]') || document.elementFromPoint(e.clientX, e.clientY)?.closest('[data-spk]');
+      if (g) { const inp = document.querySelector(`[data-dist="${g.dataset.spk}"]`); inp?.focus(); inp?.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
+      return;
+    }
+    const t = $('fade-text');
+    if (t) { t.textContent = 'Mantén presionado o arrastra el punto'; setTimeout(() => { if ($('fade-text')) $('fade-text').textContent = fadeText(SCENE.fade); }, 1600); }
+  };
+  // El punto se arrastra directamente; en el resto del mapa hay que mantener presionado.
+  touchGate(svg, { begin, move, end, tap, immediate: (e) => SCENE.mode === 'fade' && !!e.target.closest?.('#fade-puck') });
 }
 function distRowsHtml() {
   const st = S.state, dist = measured();
@@ -2593,11 +2813,12 @@ function init() {
   document.querySelectorAll('.tabbar button').forEach((b) => b.addEventListener('click', () => showTab(b.dataset.tab)));
   document.addEventListener('click', (e) => { const g = e.target.closest('[data-go]'); if (g) showTab(g.dataset.go); });
   // Recordar las opciones de la pestaña Ajustes
-  for (const id of ['opt-autoread', 'opt-autoconn']) {
+  for (const id of ['opt-autoread', 'opt-autoconn', 'opt-rail']) {
     try { const v = localStorage.getItem(`dsp-web:${id}`); if (v != null) $(id).checked = v === '1'; } catch { /* nada */ }
     $(id).addEventListener('change', (e) => { try { localStorage.setItem(`dsp-web:${id}`, e.target.checked ? '1' : '0'); } catch { /* nada */ } });
   }
   bindControls();
+  initRail();
   // Ayuda (?) — en captura para que no active la tarjeta o el control que la contiene
   document.addEventListener('click', (e) => {
     const h = e.target.closest?.('[data-help]');

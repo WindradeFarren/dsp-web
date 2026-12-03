@@ -21,7 +21,7 @@ const mock = () => {
   const booster = [2, 0, -1, 3];
   let insrc = [1, 3], atten = 3, ngate = [...u16(-120 & 0xffff), 1], remote = [...u16(1), ...u16(1)];
   const mix = Array.from({ length: OUT }, (_, i) => Array.from({ length: 14 }, (_, j) => (j === i % 2 ? 100 : 0)));
-  window.__mock = { eq, gains, delays, names, pinfo, booster, mix, sets: [], get insrc() { return insrc; }, get atten() { return atten; }, get ngate() { return ngate; }, get remote() { return remote; } };
+  window.__mock = { eq, gains, delays, hpf, lpf, names, pinfo, booster, mix, sets: [], get insrc() { return insrc; }, get atten() { return atten; }, get ngate() { return ngate; }, get remote() { return remote; } };
   const s16v = (b, i) => ((b[i] | (b[i + 1] << 8)) << 16) >> 16;
   const ack = () => frame(1, [0]); // el equipo real responde len 1, payload 00
   const reply = (cmd, p) => {
@@ -397,6 +397,35 @@ const mock = () => {
   await waitM(() => ((window.__mock.gains[0][0] | (window.__mock.gains[0][1] << 8)) << 16 >> 16) / 100 === -4, [], 30000);
   console.log('Centrar: salida 1 vuelve a', await gainOf(0));
   await tab('out');
+  // Mi subwoofer: perfil Pioneer TS-WX130EA → subsónico 35 Hz, tono sub 0 y ganancia máx. −3 dB
+  await page.selectOption('#sub-model', 'pioneer-ts-wx130ea');
+  await page.click('#sub-apply');
+  await waitM(() => [8, 9].every((c) => (window.__mock.hpf[c][0] | (window.__mock.hpf[c][1] << 8)) === 35 && window.__mock.hpf[c][3] === 0) && window.__mock.booster[3] === 0, null, 30000);
+  await typeNum('gain:8', '3');
+  await page.waitForTimeout(1500);
+  console.log('Sub seguro: paso alto 35 Hz, tono sub', await m(() => window.__mock.booster[3]), '· ganancia pedida +3 → salida 9 =', await gainOf(8), '· salida 10 =', await gainOf(9));
+  if (await gainOf(8) > -3 || await gainOf(9) > -3) errors.push('El perfil del sub no limitó la ganancia');
+  await page.selectOption('#sub-model', 'none');
+  // Toques con el dedo sobre un deslizador: tocar o deslizar en vertical no cambia nada;
+  // arrastrar de lado sí.
+  const touchOn = (key, moves) => page.evaluate(([k, mv]) => {
+    const el = document.querySelector(`.slider[data-k="${k}"]`);
+    el.scrollIntoView({ block: 'center' });
+    const r = el.getBoundingClientRect(), x = r.left + r.width * 0.2, y = r.top + r.height / 2;
+    const ev = (type, dx, dy) => el.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 7, pointerType: 'touch', isPrimary: true, clientX: x + dx, clientY: y + dy }));
+    ev('pointerdown', 0, 0);
+    mv.forEach(([dx, dy]) => ev('pointermove', dx, dy));
+    ev(mv.length && mv[mv.length - 1][1] > 8 ? 'pointercancel' : 'pointerup', ...(mv[mv.length - 1] || [0, 0]));
+  }, [key, moves]);
+  const gBefore = await gainOf(4);
+  await touchOn('gain:4', []);
+  await touchOn('gain:4', [[1, 12], [2, 40]]);
+  await page.waitForTimeout(800);
+  if (await gainOf(4) !== gBefore) errors.push('Un toque o desplazamiento vertical cambió un deslizador');
+  await touchOn('gain:4', [[12, 1], [30, 2]]);
+  await waitM(([b]) => ((window.__mock.gains[4][0] | (window.__mock.gains[4][1] << 8)) << 16 >> 16) / 100 !== b, [gBefore]);
+  console.log('Táctil: toque y scroll vertical sin cambios; arrastre lateral → salida 5', gBefore, '→', await gainOf(4));
+  console.log('Barra de desplazamiento visible:', await page.$eval('#rail', (el) => !el.hidden));
   // Solo de la salida 9 (con su pareja 10): las demás se silencian y luego se restauran
   await page.click('[data-solo="8"]');
   await waitM(() => window.__mock.gains.every((g, c) => (c >= 8 ? g[2] === 0 || c === 9 : g[2] === 1)), null, 30000);
@@ -443,6 +472,12 @@ const mock = () => {
     await tab(t); await page.waitForTimeout(300);
     await page.screenshot({ path: path.resolve(__dirname, `../dist/iphone-${t}.png`), fullPage: true });
   }
+  // Tarjeta "Mi subwoofer" con la barra de desplazamiento, tal como se ve en pantalla
+  await tab('out');
+  await page.selectOption('#sub-model', 'pioneer-ts-wx130ea');
+  await page.$eval('#sub-card', (el) => el.scrollIntoView({ block: 'start' }));
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.resolve(__dirname, '../dist/iphone-sub.png') });
   await tab('home');
   await page.click('[data-help="sub"]');
   await page.waitForTimeout(500);
