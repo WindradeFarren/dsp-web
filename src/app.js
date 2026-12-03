@@ -10,6 +10,7 @@ import {
   dragCurve, finalGain, ownFromFinal, makeSnapshot, checkSnapshot,
   suggestedFilters, sameFilter, finalChannelGain, GAIN_MIN, GAIN_MAX, OFFSET_MIN, OFFSET_MAX,
 } from './eqlogic.js';
+import { pinkNoise, bandLevels, proposeCorrection, averageDb, TARGETS, MEAS_RANGE, CORR_MIN, CORR_MAX } from './autoeq.js';
 
 const $ = (id) => document.getElementById(id);
 const uuid16 = (n) => `0000${n.toString(16).padStart(4, '0')}-0000-1000-8000-00805f9b34fb`;
@@ -513,6 +514,7 @@ function setSel(v) {
 }
 
 function renderEq() {
+  renderAutoEq();
   const el = $('eq');
   if (!S.wChar || !S.state.eq || !EQ.general || !eqChannels().length) { el.innerHTML = ''; return; }
   const chs = eqChannels();
@@ -964,6 +966,213 @@ function renderControl() {
   paintAll(el);
 }
 function renderUI() { renderHome(); renderControl(); renderPresets(); }
+
+// ---------------------------------------------------------------------------
+// Ecualización automática con el micrófono del teléfono
+// ---------------------------------------------------------------------------
+// Ruido rosa por el sistema -> el micrófono mide por tercios de octava -> se compara con
+// una curva objetivo -> se propone una nueva capa general del EQ. Dos fuentes posibles:
+// "phone" (la app reproduce el ruido) o "external" (el ruido sale del estéreo y la app solo escucha).
+const AUTO = {
+  source: lsGet('autoSource', 'phone') === 'external' ? 'external' : 'phone',
+  target: TARGETS[lsGet('autoTarget', 'car')] ? lsGet('autoTarget', 'car') : 'car',
+  meas: [], noise: null, proposal: null, running: false, status: '', mic: '', lowRate: false,
+};
+const autoDur = (s) => (window.__AUTOEQ_FAST ? Math.min(s, 0.6) : s); // las pruebas acortan los tiempos
+const autoFcs = () => S.state.eq[eqChannels()[0]].map((b) => b.fc);
+function setAutoStatus(t) { AUTO.status = t; const el = $('auto-status'); if (el) el.textContent = t; }
+
+async function openMic() {
+  if (!navigator.mediaDevices?.getUserMedia) throw new Error('Este navegador no permite usar el micrófono.');
+  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  ctx.resume().catch(() => {});
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+  } catch (e) { ctx.close().catch(() => {}); throw new Error(`Sin acceso al micrófono: ${errText(e)}`); }
+  if (ctx.state !== 'running') await ctx.resume().catch(() => {});
+  const an = ctx.createAnalyser();
+  try { an.fftSize = 32768; } catch { an.fftSize = 16384; }
+  an.smoothingTimeConstant = 0;
+  ctx.createMediaStreamSource(stream).connect(an);
+  const tr = stream.getAudioTracks()[0];
+  const rate = tr?.getSettings?.().sampleRate || ctx.sampleRate;
+  AUTO.mic = `${tr?.label || 'micrófono'} · ${rate} Hz`;
+  AUTO.lowRate = rate < 44100;
+  log(AUTO.lowRate ? 'WARN' : 'INFO', `Auto-EQ: micrófono "${tr?.label || '?'}", ${rate} Hz, audio ${ctx.state}.`);
+  return { ctx, an, close: () => { stream.getTracks().forEach((t) => t.stop()); ctx.close().catch(() => {}); } };
+}
+
+// Escucha `seconds` y devuelve el nivel por banda (potencia media de muchas FFT).
+async function capture(m, seconds, label) {
+  const n = m.an.frequencyBinCount, acc = new Float64Array(n), fd = new Float32Array(n), td = new Float32Array(m.an.fftSize);
+  const bar = () => $('auto-meter');
+  let frames = 0, clip = false, sumRms = 0;
+  const t0 = performance.now(), total = seconds * 1000;
+  while (performance.now() - t0 < total) {
+    await sleep(120);
+    m.an.getFloatFrequencyData(fd);
+    for (let k = 0; k < n; k++) if (Number.isFinite(fd[k])) acc[k] += 10 ** (fd[k] / 10);
+    m.an.getFloatTimeDomainData(td);
+    let ss = 0, pk = 0;
+    for (const x of td) { ss += x * x; pk = Math.max(pk, Math.abs(x)); }
+    if (pk >= 0.99) clip = true;
+    const db = 10 * Math.log10(ss / td.length || 1e-12);
+    sumRms += db; frames++;
+    const b = bar(); if (b) b.style.width = `${clamp((db + 80) / 80, 0, 1) * 100}%`;
+    setAutoStatus(`${label}… ${Math.max(0, Math.ceil((total - (performance.now() - t0)) / 1000))} s`);
+  }
+  const b = bar(); if (b) b.style.width = '0';
+  for (let k = 0; k < n; k++) acc[k] /= frames || 1;
+  return { levels: bandLevels(acc, m.ctx.sampleRate / m.an.fftSize, autoFcs()), clip, rms: frames ? sumRms / frames : -120 };
+}
+
+// Reproduce ruido rosa en bucle con subida suave; devuelve la función para detenerlo.
+function playPink(ctx) {
+  if (ctx.state !== 'running') throw new Error('El navegador no dejó reproducir sonido. Toca Medir otra vez.');
+  const buf = ctx.createBuffer(1, Math.round(ctx.sampleRate * 8), ctx.sampleRate);
+  buf.getChannelData(0).set(pinkNoise(buf.length, 99));
+  const src = ctx.createBufferSource(), g = ctx.createGain();
+  src.buffer = buf; src.loop = true;
+  g.gain.setValueAtTime(0, ctx.currentTime);
+  g.gain.linearRampToValueAtTime(0.35, ctx.currentTime + 1);
+  src.connect(g); g.connect(ctx.destination); src.start();
+  return () => {
+    const t = ctx.currentTime;
+    g.gain.cancelScheduledValues(t); g.gain.setValueAtTime(g.gain.value, t); g.gain.linearRampToValueAtTime(0, t + 0.3);
+    src.stop(t + 0.35);
+  };
+}
+
+// kind: 'full' (silencio + ruido desde el teléfono), 'noise' (solo silencio), 'listen' (ruido externo)
+async function autoMeasure(kind) {
+  if (AUTO.running) return;
+  AUTO.running = true; renderAutoEq();
+  let m = null;
+  try {
+    m = await openMic();
+    if (kind !== 'listen') {
+      AUTO.noise = (await capture(m, autoDur(3), 'Silencio: midiendo el ruido de fondo')).levels;
+      log('INFO', 'Auto-EQ: ruido de fondo medido.');
+      if (kind === 'noise') { setAutoStatus('Ruido de fondo medido. Ahora reproduce el ruido rosa y toca Medir.'); return; }
+    }
+    const stop = kind === 'full' ? playPink(m.ctx) : null;
+    let r;
+    try {
+      if (stop) await sleep(autoDur(1.5) * 1000);
+      r = await capture(m, autoDur(12), 'Ruido rosa: mueve el teléfono despacio');
+    } finally { stop?.(); }
+    if (r.clip) { setAutoStatus('El micrófono se saturó: baja el volumen y mide de nuevo.'); log('WARN', 'Auto-EQ: micrófono saturado, medición descartada.'); return; }
+    if (AUTO.noise) {
+      const snr = r.levels.map((v, i) => v - AUTO.noise[i]).filter(Number.isFinite).sort((a, b) => a - b);
+      const med = snr[snr.length >> 1];
+      if (!(med >= 10)) { setAutoStatus(`El ruido rosa casi no se oye sobre el ruido de fondo (${Number.isFinite(med) ? med.toFixed(0) : '?'} dB). Sube un poco el volumen o revisa que el sonido salga por el auto.`); log('WARN', 'Auto-EQ: señal demasiado baja, medición descartada.'); return; }
+    }
+    AUTO.meas.push(r.levels);
+    computeProposal();
+    log('OK', `Auto-EQ: medición ${AUTO.meas.length} lista (nivel ${r.rms.toFixed(0)} dBFS).`);
+  } catch (e) {
+    setAutoStatus(e.message); log('WARN', `Auto-EQ: ${e.message}`);
+  } finally {
+    m?.close(); AUTO.running = false; renderAutoEq();
+  }
+}
+
+function computeProposal() {
+  if (!AUTO.meas.length) { AUTO.proposal = null; return; }
+  AUTO.proposal = proposeCorrection({ fcs: autoFcs(), meas: averageDb(AUTO.meas), noise: AUTO.noise, current: EQ.general, target: AUTO.target });
+  setAutoStatus(AUTO.proposal
+    ? `Listo. ${AUTO.meas.length > 1 ? `Promedio de ${AUTO.meas.length} mediciones. ` : ''}Puedes medir en otra posición para afinar el promedio, o aplicar.`
+    : 'No hubo suficiente señal para proponer una corrección.');
+}
+
+function autoApply() {
+  const p = AUTO.proposal;
+  if (!p) return;
+  if (!confirm('Se reemplazará el EQ general por la corrección propuesta. Si quieres conservar el actual, guárdalo antes en "Mis ajustes". ¿Continuar?')) return;
+  p.gains.forEach((g, i) => { if (i < EQ.general.length) EQ.general[i] = clamp(g, -GENERAL_LIMIT, GENERAL_LIMIT); });
+  lsSet('general', EQ.general);
+  queueEqSync(eqChannels());
+  AUTO.meas = []; AUTO.proposal = null;
+  AUTO.status = 'Aplicado al EQ general. Mide de nuevo para verificar: si quedó bien, la nueva propuesta saldrá casi igual.';
+  log('OK', `Auto-EQ: corrección aplicada al EQ general (${p.gains.map((g) => trimNum(g.toFixed(1))).join(' ')}).`);
+  renderEq(); renderHome();
+}
+
+function drawAutoGraph() {
+  const svg = $('auto-svg'), p = AUTO.proposal;
+  if (!svg || !p) return;
+  const fcs = autoFcs(), W = 640, H = 300, L = 40, R = 14, T = 14, B = 36, lo = -18, hi = 18;
+  const x = (i) => L + (i * (W - L - R)) / (fcs.length - 1), y = (g) => T + ((hi - clamp(g, lo, hi)) / (hi - lo)) * (H - T - B);
+  const parts = [];
+  for (let g = lo; g <= hi; g += 6) {
+    parts.push(`<line x1="${L}" x2="${W - R}" y1="${y(g)}" y2="${y(g)}" class="${g === 0 ? 'eq-zero' : 'eq-grid'}"/>`);
+    parts.push(`<text x="${L - 6}" y="${y(g) + 4}" class="eq-lbl" text-anchor="end">${g > 0 ? '+' : ''}${g}</text>`);
+  }
+  fcs.forEach((f, i) => { if (i % 3 === 0 || i === fcs.length - 1) parts.push(`<text x="${x(i)}" y="${H - 8}" class="eq-lbl" text-anchor="middle">${shortHz(f)}</text>`); });
+  const i0 = fcs.findIndex((f) => f >= MEAS_RANGE[0]), i1 = fcs.length - 1 - [...fcs].reverse().findIndex((f) => f <= MEAS_RANGE[1]);
+  parts.push(`<rect x="${L}" y="${T}" width="${x(i0) - L}" height="${H - T - B}" class="auto-out"/><rect x="${x(i1)}" y="${T}" width="${W - R - x(i1)}" height="${H - T - B}" class="auto-out"/>`);
+  const line = (vals, cls, only) => {
+    const segs = []; let cur = [];
+    vals.forEach((v, i) => { if (Number.isFinite(v) && (!only || p.valid[i])) cur.push(`${x(i)},${y(v)}`); else if (cur.length) { segs.push(cur); cur = []; } });
+    if (cur.length) segs.push(cur);
+    return segs.map((c) => `<polyline class="${cls}" points="${c.join(' ')}"/>`).join('');
+  };
+  parts.push(line(p.target, 'auto-target'));
+  parts.push(line(p.level, 'auto-meas', true));
+  parts.push(line(p.level.map((v, i) => v + p.gains[i]), 'auto-result', true));
+  svg.innerHTML = parts.join('');
+}
+
+function renderAutoEq() {
+  const el = $('autoeq');
+  if (!el) return;
+  if (!S.wChar || !S.state.eq || !EQ.general || !eqChannels().length) { el.innerHTML = ''; return; }
+  const phone = AUTO.source === 'phone', p = AUTO.proposal, n = AUTO.meas.length, dis = AUTO.running ? ' disabled' : '';
+  const skipped = p ? p.valid.filter((v, i) => !v && autoFcs()[i] >= MEAS_RANGE[0] && autoFcs()[i] <= MEAS_RANGE[1]).length : 0;
+  el.innerHTML = `
+  <div class="section-title">Ecualización automática</div>
+  <section class="card">
+    <div class="seg" role="group" aria-label="De dónde sale el ruido rosa">
+      <button data-auto-src="phone" class="${phone ? 'on' : ''}"${dis}>Desde este teléfono</button>
+      <button data-auto-src="external" class="${phone ? '' : 'on'}"${dis}>Desde el estéreo</button>
+    </div>
+    <ol class="steps">${phone ? `
+      <li>Conecta el audio del teléfono al auto (Bluetooth del DSP o del estéreo) y elige esa fuente.</li>
+      <li>Pon el volumen del estéreo a un nivel moderado.</li>
+      <li>Siéntate en el asiento del conductor y toca <b>Medir</b>: 3 s de silencio y luego 12 s de ruido rosa. Mientras suena, mueve el teléfono despacio alrededor de donde va tu cabeza.</li>` : `
+      <li>Descarga el <a href="pink-noise.wav" download>ruido rosa (60 s)</a> y ponlo en el estéreo, por ejemplo en una memoria USB. No lo reproduzcas desde este teléfono.</li>
+      <li>Con el ruido en pausa, toca <b>Medir silencio</b>.</li>
+      <li>Reproduce el ruido a volumen moderado, siéntate en el asiento del conductor y toca <b>Medir</b>. Durante 12 s mueve el teléfono despacio alrededor de donde va tu cabeza.</li>`}
+    </ol>
+    <div class="row">
+      <select id="auto-target" aria-label="Curva objetivo"${dis}>${Object.entries(TARGETS).map(([k, t]) => `<option value="${k}"${k === AUTO.target ? ' selected' : ''}>Objetivo: ${esc(t.name)}</option>`).join('')}</select>
+      ${phone ? '' : `<button id="auto-noise"${dis}>Medir silencio</button>`}
+      <button id="auto-measure" class="primary"${dis}>${n ? 'Medir otra posición' : 'Medir'}</button>
+    </div>
+    <div class="meter" style="margin-top:12px"><div id="auto-meter"></div></div>
+    <p class="note" id="auto-status">${esc(AUTO.status)}</p>
+    ${AUTO.mic ? `<p class="note">Micrófono: ${esc(AUTO.mic)}${AUTO.lowRate ? ' — parece el micrófono del auto (Bluetooth), que es de baja calidad. Desconecta el Bluetooth o usa la opción "Desde el estéreo".' : ''}</p>` : ''}
+    ${p ? `
+    <svg id="auto-svg" class="auto-svg" viewBox="0 0 640 300" role="img" aria-label="Respuesta medida y corrección"></svg>
+    <p class="note auto-legend"><span class="lg-meas">━ Medido</span> <span class="lg-target">┅ Objetivo</span> <span class="lg-result">━ Con la corrección</span></p>
+    <p class="note">Corrección propuesta: de ${fmtHz(MEAS_RANGE[0])} a ${fmtHz(MEAS_RANGE[1])}, recortes hasta ${CORR_MIN} dB y realces hasta +${CORR_MAX} dB.${skipped ? ` ${skipped} bandas no se tocan porque la señal no superó bien el ruido de fondo.` : ''}</p>
+    <div class="row"><button id="auto-apply" class="primary"${dis}>Aplicar al EQ general</button><button id="auto-reset"${dis}>Descartar mediciones</button></div>` : ''}
+  </section>`;
+  el.querySelectorAll('[data-auto-src]').forEach((b) => b.addEventListener('click', () => {
+    if (AUTO.source === b.dataset.autoSrc) return;
+    // Otra fuente = otras condiciones: se empieza de cero.
+    AUTO.source = b.dataset.autoSrc; lsSet('autoSource', AUTO.source);
+    AUTO.meas = []; AUTO.noise = null; AUTO.proposal = null; AUTO.status = '';
+    renderAutoEq();
+  }));
+  $('auto-target').addEventListener('change', (e) => { AUTO.target = e.target.value; lsSet('autoTarget', AUTO.target); computeProposal(); renderAutoEq(); });
+  $('auto-noise')?.addEventListener('click', () => autoMeasure('noise'));
+  $('auto-measure').addEventListener('click', () => autoMeasure(phone ? 'full' : 'listen'));
+  $('auto-apply')?.addEventListener('click', autoApply);
+  $('auto-reset')?.addEventListener('click', () => { AUTO.meas = []; AUTO.proposal = null; AUTO.status = ''; renderAutoEq(); });
+  drawAutoGraph();
+}
 
 // ---------------------------------------------------------------------------
 // Prueba de micrófono (viabilidad del ecualizado automático)

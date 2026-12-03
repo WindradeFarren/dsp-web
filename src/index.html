@@ -180,6 +180,19 @@ input[type=range].accent { --fill: var(--accent); }
 #eq-svg .eq-pt { fill: #000; stroke: var(--accent); stroke-width: 3; }
 #eq-svg .eq-pt.sel { fill: #fff; stroke: var(--accent); }
 .mini-eq { width: 100%; height: 70px; display: block; }
+.steps { margin: 12px 0; padding-left: 22px; color: var(--muted); font-size: 14px; }
+.steps li { margin: 6px 0; }
+.steps a { color: var(--accent); }
+.auto-svg { width: 100%; height: auto; display: block; margin: 12px 0 4px; }
+.auto-svg .eq-grid { stroke: rgba(255, 255, 255, .1); stroke-width: 1; }
+.auto-svg .eq-zero { stroke: rgba(255, 255, 255, .3); stroke-width: 1.5; }
+.auto-svg .eq-lbl { fill: var(--muted); font-size: 18px; }
+.auto-svg .auto-out { fill: rgba(255, 255, 255, .04); }
+.auto-svg .auto-meas { fill: none; stroke: #8e8e93; stroke-width: 2.5; stroke-linejoin: round; }
+.auto-svg .auto-target { fill: none; stroke: #fff; stroke-opacity: .7; stroke-width: 2; stroke-dasharray: 7 6; }
+.auto-svg .auto-result { fill: none; stroke: var(--accent); stroke-width: 3.5; stroke-linejoin: round; }
+.auto-legend span { margin-right: 12px; white-space: nowrap; }
+.lg-meas { color: #8e8e93; } .lg-target { color: #fff; } .lg-result { color: var(--accent); }
 .seg { display: inline-flex; background: var(--panel2); border-radius: 9px; padding: 2px; }
 .seg button { background: transparent; padding: 6px 14px; border-radius: 7px; font-size: 14px; }
 .seg button.on { background: var(--panel3); font-weight: 600; }
@@ -277,6 +290,7 @@ progress[hidden] { display: none; }
 <main class="tab" id="tab-eq" hidden>
   <div class="large-title"><h1>Ecualizador</h1></div>
   <div id="eq"><p class="muted">Conecta el DSP para ecualizar.</p></div>
+  <div id="autoeq"></div>
 </main>
 
 <!-- ============================ SALIDAS ============================ -->

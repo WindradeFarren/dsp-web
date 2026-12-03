@@ -88,12 +88,23 @@ const mock = () => {
 };
 
 (async () => {
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] });
   const page = await browser.newPage({ viewport: { width: 1300, height: 1000 } });
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
   await page.addInitScript(mock);
+  await page.addInitScript(() => {
+    window.__AUTOEQ_FAST = true;
+    // Micrófono simulado: ruido a nivel moderado
+    navigator.mediaDevices.getUserMedia = async () => {
+      const ctx = new AudioContext(), buf = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate), d = buf.getChannelData(0);
+      for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * 0.1;
+      const src = ctx.createBufferSource(), dst = ctx.createMediaStreamDestination();
+      src.buffer = buf; src.loop = true; src.connect(dst); src.start();
+      return dst.stream;
+    };
+  });
   await page.goto('file://' + path.resolve(__dirname, '../dist/dsp-diagnostico.html'));
   await page.click('#btn-connect');
   await page.waitForFunction(() => document.querySelector('#summary').textContent.includes('AK810'), null, { timeout: 15000 });
@@ -206,6 +217,20 @@ const mock = () => {
   const afterG = await page.evaluate(() => window.__mock.gains.map((b) => ((b[0] | (b[1] << 8)) << 16 >> 16) / 100));
   console.log('Ganancias antes/después de la común -3 dB:', before.join(' '), '|', afterG.join(' '));
   if (!before.every((g, i) => Math.abs(afterG[i] - Math.max(-60, g - 3)) < 0.01)) errors.push('La ganancia común no se aplicó a todas las salidas');
+  // Ecualización automática (micrófono falso de Chromium, tiempos acortados)
+  await tab('eq');
+  await page.click('[data-auto-src="phone"]');
+  await page.click('#auto-measure');
+  await page.waitForFunction(() => !document.querySelector('#auto-measure').disabled && /Auto-EQ: (medición|señal|micrófono saturado)/.test(document.querySelector('#log').textContent), null, { timeout: 20000 });
+  console.log('Auto-EQ desde el teléfono:', await page.$eval('#auto-status', (el) => el.textContent));
+  await page.click('[data-auto-src="external"]');
+  await page.click('#auto-measure');
+  await page.waitForSelector('#auto-apply', { timeout: 20000 });
+  const setsBefore = await page.evaluate(() => window.__mock.sets.length);
+  await page.click('#auto-apply');
+  await page.waitForFunction(() => document.querySelector('#log').textContent.includes('corrección aplicada'), null, { timeout: 10000 });
+  await page.waitForFunction((n) => window.__mock.sets.length > n, setsBefore, { timeout: 15000 });
+  console.log('Auto-EQ aplicado:', (await page.evaluate(() => [...document.querySelectorAll('.log-row')].map((r) => r.innerText).filter((t) => t.includes('Auto-EQ')).join(' | '))).slice(0, 400));
   await page.screenshot({ path: path.resolve(__dirname, '../dist/captura-eq.png'), fullPage: true });
   if (ctl.vol !== '-11.5' || ctl.lpf9 !== '63' || ctl.hpf3 !== '3000' || ctl.hpf1on) errors.push('El estado releído no coincide con lo escrito');
   const res = await page.evaluate(() => ({
