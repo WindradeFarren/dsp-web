@@ -36,3 +36,18 @@ assert.equal(f.cmd, CMD.EQ_MULTI_SET);
 assert.equal(f.payload.length, 4 + 2 * 8);
 assert.deepEqual(decode[CMD.EQ_MULTI_GET](f.payload), { ch: 4, bands: bands.map((b, i) => ({ band: i, ...b })) });
 console.log('OK: lógica de EQ');
+
+// Filtros sugeridos y ganancia común
+import { suggestedFilters, sameFilter, finalChannelGain } from '../src/eqlogic.js';
+const tw = suggestedFilters('tweeter', { lpf: { fc: 20000, type: 0, bypass: true } });
+assert.deepEqual(tw.hpf, { fc: 3500, type: 11, bypass: false });
+assert.deepEqual(tw.lpf, { fc: 20000, type: 0, bypass: true });
+const sub = suggestedFilters('sub');
+assert.deepEqual(sub.lpf, { fc: 80, type: 11, bypass: false });
+assert.equal(suggestedFilters('none'), null);
+assert.ok(sameFilter({ fc: 20, type: 0, bypass: true }, { fc: 999, type: 5, bypass: true }));
+assert.ok(!sameFilter({ fc: 80, type: 11, bypass: false }, { fc: 81, type: 11, bypass: false }));
+assert.equal(finalChannelGain(-3, -2.5), -5.5);
+assert.equal(finalChannelGain(4, 5), 6);
+assert.equal(finalChannelGain(-59, -5), -60);
+console.log('OK: filtros sugeridos y ganancia común');

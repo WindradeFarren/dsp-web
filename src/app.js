@@ -8,6 +8,7 @@ import {
 import {
   EQ_MIN, EQ_MAX, GENERAL_LIMIT, SPEAKER_TYPES, STARTER_CURVES, defaultSpeakerType, inRange, clamp,
   dragCurve, finalGain, ownFromFinal, makeSnapshot, checkSnapshot,
+  suggestedFilters, sameFilter, finalChannelGain, GAIN_MIN, GAIN_MAX, OFFSET_MIN, OFFSET_MAX,
 } from './eqlogic.js';
 
 const $ = (id) => document.getElementById(id);
@@ -78,6 +79,22 @@ async function connect() {
     if (!all) log('INFO', 'Si tu DSP no aparece en la lista, marca "Mostrar todos los dispositivos" y vuelve a intentarlo.');
     return;
   }
+  await connectDevice(device);
+}
+
+// Intenta reconectar al último DSP sin mostrar el selector (solo navegadores con getDevices()).
+async function autoReconnect() {
+  if (!navigator.bluetooth?.getDevices || !$('opt-autoconn').checked) return;
+  let id;
+  try { id = localStorage.getItem('dsp-web:lastDevice'); } catch { return; }
+  if (!id) return;
+  try {
+    const d = (await navigator.bluetooth.getDevices()).find((x) => x.id === id);
+    if (d) { log('INFO', `Reconectando a "${d.name || 'DSP'}"…`); await connectDevice(d); }
+  } catch (e) { log('INFO', `No se pudo reconectar solo: ${errText(e)}`); }
+}
+
+async function connectDevice(device) {
   S.device = device;
   device.addEventListener('gattserverdisconnected', onDisconnected);
   setStatus('connecting', `Conectando a ${device.name || 'dispositivo'}…`);
@@ -103,6 +120,7 @@ async function connect() {
     });
     await S.nChar.startNotifications();
     log('OK', 'Conectado y notificaciones activadas.');
+    try { localStorage.setItem('dsp-web:lastDevice', device.id); } catch { /* sin almacenamiento */ }
     setStatus('connected', `Conectado: ${device.name || 'dispositivo'}`);
     updateButtons();
     await identify();
@@ -129,7 +147,7 @@ function onDisconnected() {
   setStatus('idle', 'Desconectado');
   log('INFO', 'Desconectado.');
   updateButtons();
-  renderControl(); renderEq(); renderPresets();
+  renderUI(); renderEq();
 }
 
 async function writeFrame(frame) {
@@ -212,7 +230,7 @@ async function identify() {
     log('WARN', `ProId 0x${S.proId.toString(16)} no está en la tabla de la app. Ajusta salidas/bandas a mano antes de "Leer todo".`);
   }
   $('cfg-out').value = S.outputs; $('cfg-bands').value = S.bands;
-  renderAll();
+  renderAll(); updateHero();
 }
 
 async function readAll() {
@@ -253,7 +271,8 @@ async function readAll() {
   prog.hidden = true;
   log(fail ? 'WARN' : 'OK', `Lectura completa: ${ok} respuestas, ${fail} sin respuesta.`);
   initEqLayers();
-  renderAll(); renderControl(); renderEq(); renderPresets();
+  initGainLayer();
+  renderAll(); renderUI(); renderEq();
 }
 
 function startKeepAlive() {
@@ -424,13 +443,16 @@ function drawEqGraph() {
     const fin = targetGains(EQ.view);
     parts.push(`<polyline class="eq-final" points="${vis.map((bi, k) => `${x(k)},${y(clamp(fin[bi], lo, hi))}`).join(' ')}"/>`);
   }
-  parts.push(`<polyline class="eq-line" points="${vis.map((bi, k) => `${x(k)},${y(layer[bi])}`).join(' ')}"/>`);
+  const pts = vis.map((bi, k) => `${x(k)},${y(layer[bi])}`).join(' ');
+  if (vis.length) parts.push(`<polygon class="eq-area" points="${x(0)},${y(0)} ${pts} ${x(vis.length - 1)},${y(0)}"/>`);
+  parts.push(`<polyline class="eq-line" points="${pts}"/>`);
   vis.forEach((bi, k) => parts.push(`<circle cx="${x(k)}" cy="${y(layer[bi])}" r="${bi === EQ.sel ? 11 : 7}" class="eq-pt${bi === EQ.sel ? ' sel' : ''}"/>`));
-  svg.innerHTML = parts.join('');
-  const sb = $('eq-sel');
-  if (sb) {
-    sb.textContent = EQ.sel != null && vis.includes(EQ.sel) ? `${fmtHz(fcs[EQ.sel])}: ${fmtDb(layer[EQ.sel])}` : 'Toca o arrastra un punto';
-  }
+  svg.innerHTML = `<defs><linearGradient id="eqfill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fa2d48" stop-opacity=".35"/><stop offset="1" stop-color="#fa2d48" stop-opacity=".03"/></linearGradient></defs>${parts.join('')}`;
+  const has = EQ.sel != null && vis.includes(EQ.sel);
+  const f = $('eq-sel-f'), sb = $('eq-sel');
+  if (f) f.textContent = has ? fmtHz(fcs[EQ.sel]) : 'Toca o arrastra un punto';
+  if (sb) { sb.hidden = !has; sb.textContent = has ? fmtDb(layer[EQ.sel]) : ''; }
+  document.querySelectorAll('.eq-sel-row [data-needs-sel]').forEach((b) => { b.disabled = !has; });
 }
 
 function eqPointer(svg) {
@@ -502,30 +524,34 @@ function renderEq() {
   const range = !isGen && SPEAKER_TYPES[typeOf(EQ.view)].range;
   el.innerHTML = `
   <section class="card">
-    <h3>Ecualizador</h3>
-    <div class="row" style="margin-bottom:8px">
-      <select id="eq-view" aria-label="Qué ecualizar">${views}</select>
-    </div>
+    <select id="eq-view" aria-label="Qué ecualizar" style="width:100%">${views}</select>
     <p class="note">${isGen
       ? 'El EQ general se suma a cada salida, solo en las frecuencias que corresponden a su tipo de parlante.'
-      : `Ajuste propio de esta salida (línea continua), que se suma al general. La línea discontinua es el resultado final. Se muestran solo las frecuencias de un ${esc(SPEAKER_TYPES[typeOf(EQ.view)].name.toLowerCase())}: ${fmtHz(range[0])} a ${fmtHz(range[1])}. Cambia el tipo en el panel Control.`}</p>
-    <div class="seg" role="group" aria-label="Modo de arrastre">
-      <button id="eq-m-string" class="${EQ.mode === 'string' ? 'on' : ''}">Cuerda</button>
-      <button id="eq-m-single" class="${EQ.mode === 'single' ? 'on' : ''}">Una banda</button>
+      : `Ajuste propio de esta salida (línea roja), que se suma al general; la línea blanca discontinua es el resultado final. Solo se muestran las frecuencias de un ${esc(SPEAKER_TYPES[typeOf(EQ.view)].name.toLowerCase())}: ${fmtHz(range[0])} a ${fmtHz(range[1])}.`}</p>
+    <svg id="eq-svg" viewBox="0 0 ${G.W} ${G.H}" role="img" aria-label="Curva de ecualización"></svg>
+    <div class="eq-sel-row">
+      <span class="freq" id="eq-sel-f"></span>
+      <button class="val" id="eq-sel" data-fine="eqband" hidden aria-label="Escribir ganancia de la banda"></button>
+      <span style="flex:1"></span>
+      <button id="eq-down" data-needs-sel aria-label="Bajar 0,5 dB">−0,5</button>
+      <button id="eq-up" data-needs-sel aria-label="Subir 0,5 dB">+0,5</button>
+      <button id="eq-zero" data-needs-sel>0 dB</button>
+    </div>
+  </section>
+  <section class="card">
+    <div class="eq-tools">
+      <div class="seg" role="group" aria-label="Modo de arrastre">
+        <button id="eq-m-string" class="${EQ.mode === 'string' ? 'on' : ''}">Cuerda</button>
+        <button id="eq-m-single" class="${EQ.mode === 'single' ? 'on' : ''}">Una banda</button>
+      </div>
       <select id="eq-width" ${EQ.mode === 'string' ? '' : 'hidden'} aria-label="Ancho de la cuerda">
         <option value="1"${EQ.width === 1 ? ' selected' : ''}>Estrecha</option>
         <option value="2"${EQ.width === 2 ? ' selected' : ''}>Media</option>
         <option value="4"${EQ.width === 4 ? ' selected' : ''}>Ancha</option>
       </select>
     </div>
-    <svg id="eq-svg" viewBox="0 0 ${G.W} ${G.H}" role="img" aria-label="Curva de ecualización"></svg>
-    <div class="row eq-sel-row">
-      <b id="eq-sel"></b>
-      <button id="eq-down" aria-label="Bajar 0,5 dB">−0,5</button>
-      <button id="eq-up" aria-label="Subir 0,5 dB">+0,5</button>
-      <button id="eq-zero">0 dB</button>
-    </div>
-    <div class="row" style="margin-top:8px">
+    <p class="note">Cuerda: al arrastrar un punto, los vecinos lo siguen. Una banda: solo se mueve el punto. Toca el valor para escribirlo.</p>
+    <div class="row" style="margin-top:12px">
       ${isGen ? `<select id="eq-curve" aria-label="Curva de partida"><option value="">Curva de partida…</option>${Object.entries(STARTER_CURVES).map(([k, c]) => `<option value="${k}">${esc(c.name)}</option>`).join('')}</select>` : ''}
       <button id="eq-flat">Poner plano</button>
     </div>
@@ -554,27 +580,434 @@ function renderEq() {
 }
 
 // ---------------------------------------------------------------------------
-// Ganancia por salida y tipo de parlante
+// Ganancia por salida, ganancia común y tipo de parlante
 // ---------------------------------------------------------------------------
-const gainTimers = {};
-function onGainInput(e) {
-  const ch = +e.target.dataset.ch, v = +e.target.value;
-  $(`gain-val-${ch}`).textContent = fmtDb(v);
-  clearTimeout(gainTimers[ch]);
-  gainTimers[ch] = setTimeout(() => setGain(ch, { gainDb: v }), 350);
+// La ganancia final de cada salida en uso = propia + común. El DSP solo guarda la final;
+// la común se guarda en el navegador y la propia se deduce al leer.
+const GAIN = { offset: 0, own: {}, running: false };
+const inUse = (ch) => typeOf(ch) !== 'none';
+function initGainLayer() {
+  const o = lsGet('gainOffset', 0);
+  GAIN.offset = Number.isFinite(o) ? o : 0;
+  deriveOwnGain();
+}
+function deriveOwnGain() {
+  (S.state.gains || []).forEach((g, ch) => { GAIN.own[ch] = Math.round((g.gainDb - (inUse(ch) ? GAIN.offset : 0)) * 10) / 10; });
 }
 async function setGain(ch, change) {
   const g = { ...S.state.gains[ch], ...change };
   const what = change.mute !== undefined ? (g.mute ? 'silenciar' : 'quitar silencio') : change.phase180 !== undefined ? (g.phase180 ? 'fase invertida' : 'fase normal') : fmtDb(g.gainDb);
-  if (await sendSet(cmd.gainSet(S.proId, ch, g), `Ganancia salida ${ch + 1}: ${what}`)) S.state.gains[ch] = g;
-  renderAll(); renderControl();
+  if (await sendSet(cmd.gainSet(S.proId, ch, g), `Ganancia salida ${ch + 1}: ${what}`)) {
+    S.state.gains[ch] = g;
+    GAIN.own[ch] = Math.round((g.gainDb - (inUse(ch) ? GAIN.offset : 0)) * 10) / 10;
+  }
+  renderAll(); renderUI();
 }
+function setGainOffset(v) {
+  GAIN.offset = v;
+  lsSet('gainOffset', v);
+  applyGainOffset().catch((e) => log('ERR', e.message));
+}
+// Envía la ganancia final a cada salida en uso; repite mientras el valor común siga cambiando.
+async function applyGainOffset() {
+  if (GAIN.running) return;
+  GAIN.running = true;
+  try {
+    let again = true;
+    while (again && S.wChar) {
+      again = false;
+      for (const [ch, g] of (S.state.gains || []).entries()) {
+        if (!inUse(ch)) continue;
+        const t = finalChannelGain(GAIN.own[ch] ?? g.gainDb, GAIN.offset);
+        if (t === g.gainDb) continue;
+        const ng = { ...g, gainDb: t };
+        if (!(await sendSet(cmd.gainSet(S.proId, ch, ng), `Ganancia salida ${ch + 1}: ${fmtDb(t)} (común ${fmtDb(GAIN.offset)})`))) return;
+        S.state.gains[ch] = ng;
+        again = true;
+      }
+    }
+  } finally {
+    GAIN.running = false;
+    renderAll(); renderUI();
+  }
+}
+
 function setSpeakerType(ch, type) {
   EQ.types[ch] = type;
   lsSet('types', EQ.types);
-  // La capa propia no cambia; cambia a qué bandas se aplica el general.
+  if (S.state.gains?.[ch]) GAIN.own[ch] = Math.round((S.state.gains[ch].gainDb - (inUse(ch) ? GAIN.offset : 0)) * 10) / 10;
+  // La capa propia del EQ no cambia; cambia a qué bandas se aplica el general.
   if (S.state.eq?.[ch]) queueEqSync([ch]);
-  renderControl(); renderEq();
+  renderUI(); renderEq();
+  applySuggested(ch, true).catch((e) => log('ERR', e.message));
+}
+const xoText = (f) => (f.bypass ? 'desactivado' : `${fmtHz(f.fc)} ${XOVER_TYPES[f.type].replace(' dB/oct', '')}`);
+function pendingSuggestion(ch) {
+  const sug = suggestedFilters(typeOf(ch), { hpf: S.state.hpf?.[ch], lpf: S.state.lpf?.[ch] });
+  if (!sug) return null;
+  const todo = ['hpf', 'lpf'].filter((k) => S.state[k]?.[ch] && !sameFilter(S.state[k][ch], sug[k]));
+  return { sug, todo };
+}
+// Aplica los filtros sugeridos para el tipo de parlante de la salida (preguntando antes).
+async function applySuggested(ch, ask) {
+  const p = pendingSuggestion(ch);
+  if (!p || !p.todo.length) return;
+  const { sug, todo } = p;
+  const desc = todo.map((k) => `${k === 'hpf' ? 'paso alto' : 'paso bajo'} ${xoText(sug[k])}`).join(' y ');
+  const danger = S.state.outModes?.[ch]?.spk === 4 && todo.includes('hpf') && (sug.hpf.bypass || sug.hpf.fc < 1000);
+  const msg = `${danger ? '⚠️ En el DSP esta salida está marcada como TWEETER: bajar su paso alto puede dañarlo.\n\n' : ''}Filtros sugeridos para ${SPEAKER_TYPES[typeOf(ch)].name} en la salida ${ch + 1}: ${desc}. Podrás cambiarlos después. ¿Aplicarlos?`;
+  if ((ask || danger) && !confirm(msg)) return;
+  for (const k of todo) {
+    const v = sug[k];
+    const frame = k === 'hpf' ? cmd.hpfSet(S.proId, ch, v) : cmd.lpfSet(S.proId, ch, v);
+    if (await sendSet(frame, `${k === 'hpf' ? 'Paso alto' : 'Paso bajo'} salida ${ch + 1}: ${v.bypass ? 'OFF' : `${fmtHz(v.fc)} ${XOVER_TYPES[v.type]}`} (sugerido)`)) {
+      S.state[k][ch] = { ch, ...v, typeName: XOVER_TYPES[v.type] };
+    }
+  }
+  renderAll(); renderUI();
+}
+
+// ---------------------------------------------------------------------------
+// Valores ajustables: deslizadores, chips con el valor y hoja de ajuste fino
+// ---------------------------------------------------------------------------
+// Cada valor tiene una clave ('master', 'offset', 'gain:3', 'eqband') con su especificación.
+function ctlSpec(key) {
+  const [k, arg] = key.split(':');
+  if (k === 'master') return { title: 'Volumen maestro', min: -60, max: 6, span: 12, fmt: fmtDb, get: () => S.state.master.gainDb, send: (v) => setMaster({ gainDb: v }) };
+  if (k === 'offset') return { title: 'Ajuste de todas las salidas', min: OFFSET_MIN, max: OFFSET_MAX, span: 12, fmt: fmtDb, get: () => GAIN.offset, send: setGainOffset };
+  if (k === 'gain') {
+    const ch = +arg;
+    return { title: `Ganancia salida ${ch + 1}`, min: GAIN_MIN, max: GAIN_MAX, span: 12, fmt: fmtDb, get: () => S.state.gains[ch].gainDb, send: (v) => setGain(ch, { gainDb: v }) };
+  }
+  if (k === 'eqband') {
+    const [lo, hi] = eqLimits();
+    return {
+      title: `EQ ${EQ.view === 'general' ? 'general' : `salida ${EQ.view + 1}`} · ${fmtHz(eqFreqs()[EQ.sel])}`, min: lo, max: hi, span: 6, fmt: fmtDb,
+      get: () => eqLayer()[EQ.sel],
+      preview: (v) => { eqLayer()[EQ.sel] = v; drawEqGraph(); },
+      send: () => commitEqLayer(),
+    };
+  }
+  return null;
+}
+const timers = {}, pendingSend = {}, latest = {};
+function schedule(key, fn, ms = 350) {
+  clearTimeout(timers[key]);
+  pendingSend[key] = fn;
+  timers[key] = setTimeout(() => { delete pendingSend[key]; fn(); }, ms);
+}
+// Envía ya lo que estuviera esperando para esa clave.
+function flush(key) {
+  const fn = pendingSend[key];
+  if (!fn) return;
+  clearTimeout(timers[key]);
+  delete pendingSend[key];
+  fn();
+}
+const round01 = (v) => Math.round(v * 10) / 10;
+
+function paint(r) {
+  const p = ((+r.value - +r.min) / (+r.max - +r.min)) * 100;
+  r.style.setProperty('--p', `${clamp(p, 0, 100)}%`);
+}
+function paintAll(root = document) { root.querySelectorAll('input[type=range]').forEach(paint); }
+// Muestra un valor nuevo en todos los chips y deslizadores de esa clave (sin enviarlo).
+function previewValue(key, v, spec) {
+  document.querySelectorAll(`[data-val="${key}"]`).forEach((el) => { el.textContent = spec.fmt(v); });
+  document.querySelectorAll(`input[type=range][data-k="${key}"]`).forEach((r) => { r.value = v; paint(r); });
+  spec.preview?.(v);
+}
+function changeValue(key, v) {
+  const spec = ctlSpec(key);
+  if (!spec) return;
+  v = round01(clamp(v, spec.min, spec.max));
+  latest[key] = v;
+  previewValue(key, v, spec);
+  if (FINE.key === key) { FINE.value = v; showFineValue(v); }
+  schedule(key, () => spec.send(v));
+}
+const rangeHtml = (key, min, max, step, value, cls = '') =>
+  `<input type="range" data-k="${key}" min="${min}" max="${max}" step="${step}" value="${value}" class="${cls}" aria-label="${esc(ctlSpec(key)?.title || key)}">`;
+const chipHtml = (key, text, id = '') => `<button class="val" data-fine="${key}" data-val="${key}"${id ? ` id="${id}"` : ''} aria-label="Escribir valor">${text}</button>`;
+
+// Hoja de ajuste fino: deslizador grande con ventana ampliada, pasos de 0,1/1 y campo para escribir.
+const FINE = { key: null, lo: 0, hi: 0, value: 0 };
+function openFine(key, typing) {
+  const spec = ctlSpec(key);
+  if (!spec) return;
+  FINE.key = key;
+  FINE.value = pendingSend[key] && latest[key] != null ? latest[key] : spec.get(); // un envío pendiente manda
+  $('fine-title').textContent = spec.title;
+  setFineWindow(FINE.value, spec);
+  showFineValue(FINE.value);
+  $('fine').hidden = false;
+  document.body.classList.add('sheet-open');
+  const n = $('fine-num');
+  n.value = ''; n.placeholder = trimNum(FINE.value.toFixed(1));
+  if (typing) setTimeout(() => n.focus(), 50);
+}
+function setFineWindow(v, spec) {
+  const span = Math.min(spec.span, spec.max - spec.min);
+  FINE.lo = clamp(v - span / 2, spec.min, spec.max - span);
+  FINE.hi = FINE.lo + span;
+  const r = $('fine-range');
+  r.min = FINE.lo; r.max = FINE.hi; r.step = 0.1; r.value = v;
+  $('fine-lo').textContent = spec.fmt(FINE.lo); $('fine-hi').textContent = spec.fmt(FINE.hi);
+  paint(r);
+}
+function showFineValue(v) {
+  const spec = ctlSpec(FINE.key);
+  $('fine-value').textContent = spec.fmt(v);
+  const r = $('fine-range');
+  if (v < FINE.lo || v > FINE.hi) setFineWindow(v, spec);
+  else { r.value = v; paint(r); }
+}
+function closeFine() {
+  if (!FINE.key) return;
+  const key = FINE.key;
+  FINE.key = null;
+  $('fine').hidden = true;
+  document.body.classList.remove('sheet-open');
+  $('fine-num').blur();
+  flush(key);
+}
+function applyFineText() {
+  const spec = ctlSpec(FINE.key);
+  const t = $('fine-num').value.trim().replace(',', '.').replace(/\s|dB/gi, '').replace(/^−/, '-');
+  if (!t) return;
+  const v = parseFloat(t);
+  if (!Number.isFinite(v)) { $('fine-num').value = ''; return; }
+  changeValue(FINE.key, v);
+  $('fine-num').value = '';
+  $('fine-num').placeholder = trimNum(round01(clamp(v, spec.min, spec.max)).toFixed(1));
+}
+
+function bindControls() {
+  // Deslizadores normales (delegado: sirve para los que se crean al redibujar).
+  document.addEventListener('input', (e) => {
+    const r = e.target;
+    if (r.type !== 'range') return;
+    paint(r);
+    if (r.id === 'fine-range') { changeValue(FINE.key, +r.value); return; }
+    if (!r.dataset.k) return;
+    if (FINE.key) { r.value = ctlSpec(r.dataset.k).get(); paint(r); return; } // la hoja manda mientras está abierta
+    changeValue(r.dataset.k, +r.value);
+  });
+  // Recentra la ventana del deslizador grande al soltarlo cerca de un extremo.
+  $('fine-range').addEventListener('change', (e) => {
+    const v = +e.target.value, w = FINE.hi - FINE.lo;
+    if (v - FINE.lo < w * 0.1 || FINE.hi - v < w * 0.1) setFineWindow(v, ctlSpec(FINE.key));
+  });
+  // Tocar un valor: escribirlo.
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-fine]');
+    if (b && !b.disabled) openFine(b.dataset.fine, true);
+  });
+  // Mantener pulsado un deslizador: abrir el ajuste fino.
+  let hold = null;
+  document.addEventListener('pointerdown', (e) => {
+    const r = e.target;
+    if (r.type !== 'range' || !r.dataset.k) return;
+    hold = { x: e.clientX, y: e.clientY, t: setTimeout(() => { hold = null; navigator.vibrate?.(10); openFine(r.dataset.k, false); }, 500) };
+  });
+  document.addEventListener('pointermove', (e) => { if (hold && Math.hypot(e.clientX - hold.x, e.clientY - hold.y) > 10) { clearTimeout(hold.t); hold = null; } });
+  for (const ev of ['pointerup', 'pointercancel']) document.addEventListener(ev, () => { if (hold) { clearTimeout(hold.t); hold = null; } });
+  // Hoja
+  $('fine-done').addEventListener('click', () => { applyFineText(); closeFine(); });
+  $('fine').addEventListener('click', (e) => { if (e.target.id === 'fine') closeFine(); });
+  $('fine-apply').addEventListener('click', applyFineText);
+  $('fine-num').addEventListener('keydown', (e) => { if (e.key === 'Enter') { applyFineText(); closeFine(); } });
+  $('fine-sign').addEventListener('click', () => {
+    const n = $('fine-num');
+    if (n.value.trim()) n.value = n.value.trim().startsWith('-') ? n.value.trim().slice(1) : `-${n.value.trim()}`;
+    else changeValue(FINE.key, -FINE.value);
+  });
+  document.querySelectorAll('.fine-steps button').forEach((b) => b.addEventListener('click', () => {
+    changeValue(FINE.key, FINE.value + (+b.dataset.step) / 10);
+  }));
+}
+
+// ---------------------------------------------------------------------------
+// Pestañas
+// ---------------------------------------------------------------------------
+function showTab(name) {
+  for (const t of ['home', 'eq', 'out', 'set']) $(`tab-${t}`).hidden = t !== name;
+  document.querySelectorAll('.tabbar button').forEach((b) => b.classList.toggle('on', b.dataset.tab === name));
+  window.scrollTo(0, 0);
+  try { localStorage.setItem('dsp-web:tab', name); } catch { /* sin almacenamiento */ }
+  if (name === 'eq') drawEqGraph();
+  paintAll();
+}
+
+// ---------------------------------------------------------------------------
+// Inicio y Salidas
+// ---------------------------------------------------------------------------
+const ICON = {
+  low: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M4 9h3l5-4v14l-5-4H4z"/></svg>',
+  high: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 9h3l5-4v14l-5-4H3z"/><path d="M15 8.5a5 5 0 0 1 0 7M17.8 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+  mute: '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" style="vertical-align:-3px"><path d="M3 9h3l5-4v14l-5-4H3z"/><path d="m15 9 6 6m0-6-6 6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+  spk: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0 4.5a5.5 5.5 0 1 1 0 11 5.5 5.5 0 0 1 0-11Zm0 3a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5Z"/></svg>',
+  wave: '<svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round"><path d="M12 32v0M20 24v16M28 14v36M36 22v20M44 10v44M52 26v12"/></svg>',
+};
+const TILE_BG = ['linear-gradient(135deg,#fa2d48,#a23cff)', 'linear-gradient(135deg,#0a84ff,#30d158)', 'linear-gradient(135deg,#ff9f0a,#ff375f)'];
+
+function miniEqSvg(gains) {
+  if (!gains?.length) return '';
+  const W = 320, H = 70, n = gains.length, y = (g) => H / 2 - (g / GENERAL_LIMIT) * (H / 2 - 6);
+  const pts = gains.map((g, i) => `${(i * W) / (n - 1)},${y(g).toFixed(1)}`).join(' ');
+  return `<svg class="mini-eq" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">
+    <defs><linearGradient id="mfill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fa2d48" stop-opacity=".45"/><stop offset="1" stop-color="#fa2d48" stop-opacity="0"/></linearGradient></defs>
+    <line x1="0" x2="${W}" y1="${H / 2}" y2="${H / 2}" stroke="rgba(255,255,255,.18)"/>
+    <polygon points="0,${H} ${pts} ${W},${H}" fill="url(#mfill)"/>
+    <polyline points="${pts}" fill="none" stroke="#fa2d48" stroke-width="2.5" stroke-linejoin="round" vector-effect="non-scaling-stroke"/></svg>`;
+}
+
+function updateHero() {
+  $('hero-title').textContent = S.model?.name || 'DSP';
+  const st = S.state, bits = [];
+  if (S.device?.name) bits.push(S.device.name);
+  if (S.wChar && st.inSrc) bits.push(INPUT_SOURCES[st.inSrc.main] ?? `Fuente ${st.inSrc.main}`);
+  if (S.wChar && st.presetInfo) bits.push(`Preset ${st.presetInfo.current + 1}`);
+  $('hero-sub').textContent = bits.join(' · ') || 'Car Music';
+}
+
+function renderHome() {
+  updateHero();
+  const el = $('home'), st = S.state;
+  if (!S.wChar || !st.master) {
+    el.innerHTML = S.wChar ? '' : '<p class="muted" style="margin:4px 2px">Enciende el DSP, acércate y pulsa <b>Conectar</b>. Cierra la app original si está conectada.</p>';
+    return;
+  }
+  const m = st.master, parts = [];
+  const warns = [];
+  (st.outModes || []).forEach((om, i) => {
+    if (om.spk === 4 && st.hpf?.[i]?.bypass) warns.push(`Salida ${i + 1} es un <b>tweeter</b> sin paso alto: recibe graves y puede dañarse con volumen alto.`);
+    if (om.spk === 8 && st.lpf?.[i]?.bypass) warns.push(`Salida ${i + 1} es <b>subwoofer</b> sin paso bajo.`);
+  });
+  if (warns.length) {
+    const unprotected = (st.outModes || []).some((om, i) => om.spk === 4 && st.hpf?.[i]?.bypass);
+    parts.push(`<section class="card warn-card"><h3>Avisos</h3><ul>${warns.map((w) => `<li>${w}</li>`).join('')}</ul>
+      ${unprotected ? `<button id="btn-protect" class="primary" style="margin-top:8px">Proteger tweeters (paso alto ${fmtHz(TWEETER_HPF)})</button>` : ''}</section>`);
+  }
+  parts.push(`<div class="section-title">Volumen</div>
+    <section class="card">
+      <div class="slider-row">${ICON.low}${rangeHtml('master', -60, 6, 0.5, m.gainDb, 'accent')}${ICON.high}</div>
+      <div class="row" style="justify-content:space-between;margin-top:8px">
+        ${chipHtml('master', fmtDb(m.gainDb), 'vol-val')}
+        <button id="btn-mute"${m.mute ? ' class="primary"' : ''}>${ICON.mute} ${m.mute ? 'Silenciado' : 'Silenciar'}</button>
+      </div>
+      <p class="note">Mantén pulsado el deslizador para ajustarlo con precisión, o toca el valor para escribirlo.</p>
+    </section>
+    <section class="card">
+      <h3>Ajuste de todas las salidas</h3>
+      <div class="gain-line">${rangeHtml('offset', OFFSET_MIN, OFFSET_MAX, 0.5, GAIN.offset)}${chipHtml('offset', fmtDb(GAIN.offset))}</div>
+      <p class="note">Suma esta ganancia a cada salida en uso, sin tocar el volumen maestro ni el equilibrio entre ellas.</p>
+    </section>`);
+  if (EQ.general) {
+    parts.push(`<div class="section-title">Ecualizador <button class="linkbtn" data-go="eq">Editar</button></div>
+      <section class="card" data-go="eq" style="cursor:pointer">${miniEqSvg(EQ.general)}
+        <p class="note">EQ general · ${EQ.general.some((g) => g) ? 'personalizado' : 'plano'}</p></section>`);
+  }
+  const tiles = Array.from({ length: SLOTS }, (_, i) => {
+    const p = lsGet(`slot${i}`, null);
+    return p
+      ? `<button class="tile" data-tile-load="${i}"><div class="tile-art" style="background:${TILE_BG[i % TILE_BG.length]}">${ICON.wave}</div>
+          <div class="tile-name">${esc(p.name)}</div><div class="tile-sub">${esc(new Date(p.date).toLocaleDateString('es'))}</div></button>`
+      : `<button class="tile empty" data-tile-save="${i}"><div class="tile-art"><span style="font-size:40px;color:var(--muted)">+</span></div>
+          <div class="tile-name">Espacio ${i + 1}</div><div class="tile-sub">Guardar aquí</div></button>`;
+  }).join('');
+  parts.push(`<div class="section-title">Mis ajustes <button class="linkbtn" data-go="set">Ver todo</button></div><div class="shelf">${tiles}</div>`);
+  el.innerHTML = parts.join('');
+  $('btn-mute').addEventListener('click', () => setMaster({ mute: !S.state.master.mute }));
+  $('btn-protect')?.addEventListener('click', () => protectTweeters().catch((e) => log('ERR', e.message)));
+  el.querySelectorAll('[data-tile-load]').forEach((b) => b.addEventListener('click', () => applySnapshot(lsGet(`slot${b.dataset.tileLoad}`, null)).catch((e) => log('ERR', e.message))));
+  el.querySelectorAll('[data-tile-save]').forEach((b) => b.addEventListener('click', () => saveSlot(+b.dataset.tileSave)));
+  paintAll(el);
+}
+
+function renderControl() {
+  const el = $('control'), st = S.state;
+  if (!S.wChar || !st.master) { el.innerHTML = '<p class="muted">Conecta el DSP para ver sus salidas.</p>'; return; }
+  const typeOpts = (sel) => XOVER_TYPES.map((t, i) => `<option value="${i}"${i === sel ? ' selected' : ''}>${esc(t.replace(' dB/oct', ''))}</option>`).join('');
+  const xoBlock = (kind, ch) => {
+    const f = st[kind]?.[ch];
+    if (!f) return '';
+    return `<div class="kv"><span>${kind === 'hpf' ? 'Paso alto' : 'Paso bajo'}</span><div class="xo" data-xo="${kind}" data-ch="${ch}">
+      <label><input type="checkbox" class="xo-on"${f.bypass ? '' : ' checked'}> Activo</label>
+      <label><input type="number" class="xo-fc" min="20" max="20000" step="1" value="${f.fc}"> Hz</label>
+      <select class="xo-type" aria-label="Tipo de filtro">${typeOpts(f.type)}</select></div></div>`;
+  };
+  const n = Math.max(st.hpf?.length || 0, st.lpf?.length || 0, st.gains?.length || 0);
+  const cards = Array.from({ length: n }, (_, i) => {
+    const om = st.outModes?.[i], t = typeOf(i), g = st.gains?.[i];
+    const where = om ? [SITE[om.site], SIDE[om.side]].filter((x) => x && x !== '—').join(' ') : '';
+    const typeSel = `<select class="spk-type" data-ch="${i}" aria-label="Tipo de parlante de la salida ${i + 1}">${Object.entries(SPEAKER_TYPES).map(([k, v]) => `<option value="${k}"${k === t ? ' selected' : ''}>${esc(v.short)}</option>`).join('')}</select>`;
+    const head = `<div class="out-head"><div class="badge" style="background:var(--c-${t})">${ICON.spk}</div>
+      <div style="min-width:0"><b>Salida ${i + 1}</b><span class="muted">${esc(t === 'none' ? 'Sin usar' : where || SPEAKER_TYPES[t].name)}</span></div>${typeSel}</div>`;
+    if (t === 'none') return `<div class="out-card">${head}</div>`;
+    const ownNote = g && GAIN.offset ? `<p class="note">Propia ${fmtDb(GAIN.own[i] ?? g.gainDb)} + común ${fmtDb(GAIN.offset)}</p>` : '';
+    const gain = g ? `<div class="kv"><span>Ganancia</span><div class="gain-line">${rangeHtml(`gain:${i}`, GAIN_MIN, GAIN_MAX, 0.5, g.gainDb)}${chipHtml(`gain:${i}`, fmtDb(g.gainDb), `gain-val-${i}`)}</div></div>${ownNote}
+      <div class="toggles"><label><input type="checkbox" class="ch-mute" data-ch="${i}"${g.mute ? ' checked' : ''}> Silenciar</label>
+      <label><input type="checkbox" class="ch-phase" data-ch="${i}"${g.phase180 ? ' checked' : ''}> Invertir fase</label></div>` : '';
+    const p = pendingSuggestion(i), sug = p?.sug;
+    const sugg = sug ? `<div class="sugg">Sugerido: paso alto ${xoText(sug.hpf)} · paso bajo ${xoText(sug.lpf)}
+      ${p.todo.length ? `<button data-sugg="${i}">Aplicar</button>` : '<span style="color:var(--ok)">✓ aplicado</span>'}</div>` : '';
+    return `<div class="out-card">${head}${gain}<div class="sep"></div>${xoBlock('hpf', i)}${xoBlock('lpf', i)}${sugg}</div>`;
+  }).join('');
+  el.innerHTML = `<p class="note" style="margin:0 2px 12px">El volumen maestro sube o baja todo; la ganancia de cada salida equilibra unos parlantes con otros. Al elegir el tipo de parlante se proponen sus filtros. Baja el volumen antes de cambiar filtros.</p>
+    <div class="out-grid">${cards}</div>`;
+  el.querySelectorAll('.spk-type').forEach((x) => x.addEventListener('change', (e) => setSpeakerType(+e.target.dataset.ch, e.target.value)));
+  el.querySelectorAll('.ch-mute').forEach((x) => x.addEventListener('change', (e) => setGain(+e.target.dataset.ch, { mute: e.target.checked })));
+  el.querySelectorAll('.ch-phase').forEach((x) => x.addEventListener('change', (e) => setGain(+e.target.dataset.ch, { phase180: e.target.checked })));
+  el.querySelectorAll('[data-sugg]').forEach((b) => b.addEventListener('click', () => applySuggested(+b.dataset.sugg, false).catch((e) => log('ERR', e.message))));
+  el.querySelectorAll('.xo[data-xo] input, .xo[data-xo] select').forEach((x) => x.addEventListener('change', (e) => onXoverChange(e).catch((er) => log('ERR', er.message))));
+  paintAll(el);
+}
+function renderUI() { renderHome(); renderControl(); renderPresets(); }
+
+// ---------------------------------------------------------------------------
+// Prueba de micrófono (viabilidad del ecualizado automático)
+// ---------------------------------------------------------------------------
+async function micTest() {
+  const out = $('mic-result'), bar = $('mic-meter');
+  if (!navigator.mediaDevices?.getUserMedia) {
+    out.textContent = 'Este navegador no permite usar el micrófono.';
+    log('WARN', 'Micrófono: getUserMedia no está disponible en este navegador.');
+    return;
+  }
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+  } catch (e) {
+    out.textContent = `Sin acceso al micrófono: ${errText(e)}`;
+    log('WARN', `Micrófono: ${errText(e)}`);
+    return;
+  }
+  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  const an = ctx.createAnalyser();
+  an.fftSize = 2048;
+  ctx.createMediaStreamSource(stream).connect(an);
+  const buf = new Float32Array(an.fftSize);
+  let peak = -120;
+  const t0 = performance.now();
+  out.textContent = 'Escuchando…';
+  await new Promise((done) => {
+    const tick = () => {
+      an.getFloatTimeDomainData(buf);
+      const rms = Math.sqrt(buf.reduce((s, x) => s + x * x, 0) / buf.length);
+      const db = 20 * Math.log10(rms || 1e-6);
+      peak = Math.max(peak, db);
+      bar.style.width = `${clamp((db + 80) / 80, 0, 1) * 100}%`;
+      if (performance.now() - t0 < 5000) requestAnimationFrame(tick); else done();
+    };
+    tick();
+  });
+  stream.getTracks().forEach((t) => t.stop());
+  ctx.close();
+  bar.style.width = '0';
+  const ok = peak > -70;
+  out.textContent = ok ? `Funciona (pico ${peak.toFixed(0)} dBFS, ${ctx.sampleRate} Hz).` : `Se abrió, pero no captó sonido (pico ${peak.toFixed(0)} dBFS).`;
+  log(ok ? 'OK' : 'WARN', `Micrófono: ${out.textContent}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -684,18 +1117,11 @@ async function sendSet(frame, label) {
   return true;
 }
 
-let volTimer = null;
-function onVolInput(e) {
-  const v = +e.target.value;
-  $('vol-val').textContent = fmtDb(v);
-  clearTimeout(volTimer);
-  volTimer = setTimeout(() => setMaster({ gainDb: v }), 350); // como la app: agrupa los cambios del deslizador
-}
 async function setMaster(change) {
   const m = { ...S.state.master, ...change };
   const label = change.mute !== undefined ? `Volumen maestro: ${m.mute ? 'silenciar' : 'quitar silencio'}` : `Volumen maestro ${fmtDb(m.gainDb)}`;
   if (await sendSet(cmd.masterVolSet(S.proId, m), label)) S.state.master = m;
-  renderAll(); renderControl();
+  renderAll(); renderUI();
 }
 
 function readXoverRow(row) {
@@ -717,7 +1143,7 @@ async function onXoverChange(e) {
   const label = `${name} salida ${ch + 1}: ${v.bypass ? 'OFF' : `${fmtHz(v.fc)} ${XOVER_TYPES[v.type]}`}`;
   const frame = kind === 'hpf' ? cmd.hpfSet(S.proId, ch, v) : cmd.lpfSet(S.proId, ch, v);
   if (await sendSet(frame, label) && list) list[ch] = { ch, ...v, typeName: XOVER_TYPES[v.type] };
-  renderAll(); renderControl();
+  renderAll(); renderUI();
 }
 
 // Activa un paso alto de protección en las salidas de agudos que no lo tienen y lo verifica.
@@ -735,7 +1161,7 @@ async function protectTweeters() {
     const ok = outs.every((ch) => !r.decoded.channels[ch].bypass && r.decoded.channels[ch].fc === TWEETER_HPF);
     log(ok ? 'OK' : 'WARN', ok ? `Verificado: paso alto activo en las salidas ${list}.` : 'La lectura no coincide con lo enviado: revisa el registro.');
   }
-  renderAll(); renderControl();
+  renderAll(); renderUI();
 }
 
 async function savePreset() {
@@ -745,63 +1171,6 @@ async function savePreset() {
   const name = (p?.name || String(pi.current + 1)).trim();
   if (!confirm(`Se guardará la configuración actual en el preset ${pi.current + 1} ("${name}"), sobrescribiéndolo. ¿Continuar?`)) return;
   await sendSet(cmd.presetSave(S.proId, pi.current, name), `Guardar preset ${pi.current + 1}`);
-}
-
-function renderControl() {
-  const el = $('control');
-  const st = S.state;
-  if (!S.wChar || !st.master) { el.innerHTML = ''; return; }
-  const m = st.master;
-  const typeOpts = (sel) => XOVER_TYPES.map((t, i) => `<option value="${i}"${i === sel ? ' selected' : ''}>${esc(t.replace(' dB/oct', ''))}</option>`).join('');
-  const xoBlock = (kind, ch) => {
-    const f = st[kind]?.[ch];
-    if (!f) return '';
-    return `<div class="xo" data-xo="${kind}" data-ch="${ch}">
-      <span class="xo-name">${kind === 'hpf' ? 'Paso alto' : 'Paso bajo'}</span>
-      <label><input type="checkbox" class="xo-on"${f.bypass ? '' : ' checked'}> Activo</label>
-      <label><input type="number" class="xo-fc" min="20" max="20000" step="1" inputmode="numeric" value="${f.fc}"> Hz</label>
-      <select class="xo-type">${typeOpts(f.type)}</select></div>`;
-  };
-  const n = Math.max(st.hpf?.length || 0, st.lpf?.length || 0);
-  const rows = Array.from({ length: n }, (_, i) => {
-    const om = st.outModes?.[i];
-    const mode = om ? `${SPK[om.spk] ?? 'spk ' + om.spk}${om.side ? ' ' + (SIDE[om.side] ?? '') : ''}` : '';
-    const t = typeOf(i), g = st.gains?.[i];
-    const typeSel = `<select class="spk-type" data-ch="${i}" aria-label="Tipo de parlante de la salida ${i + 1}">${Object.entries(SPEAKER_TYPES).map(([k, v]) => `<option value="${k}"${k === t ? ' selected' : ''}>${esc(v.name)}</option>`).join('')}</select>`;
-    const gainRow = g ? `<div class="gain-row"><span class="xo-name">Ganancia</span>
-      <input type="range" class="ch-gain" data-ch="${i}" min="-60" max="6" step="0.5" value="${g.gainDb}" aria-label="Ganancia salida ${i + 1}">
-      <b id="gain-val-${i}" class="gain-val">${fmtDb(g.gainDb)}</b></div>
-      <div class="xo"><span class="xo-name"></span>
-      <label><input type="checkbox" class="ch-mute" data-ch="${i}"${g.mute ? ' checked' : ''}> Silenciar</label>
-      <label><input type="checkbox" class="ch-phase" data-ch="${i}"${g.phase180 ? ' checked' : ''}> Invertir fase</label></div>` : '';
-    return `<div class="out-ctl"><div class="out-h">Salida ${i + 1} <span class="muted">${esc(mode)}</span></div>
-      <div class="xo"><span class="xo-name">Parlante</span>${typeSel}</div>${gainRow}${xoBlock('hpf', i)}${xoBlock('lpf', i)}</div>`;
-  }).join('');
-  const unprotected = (st.outModes || []).some((om, i) => om.spk === 4 && st.hpf?.[i]?.bypass);
-  const pi = st.presetInfo;
-  el.innerHTML = `
-  <section class="card ctl-card">
-    <h3>Control</h3>
-    <p class="note">Cada cambio se envía al DSP al momento y se confirma en el registro. Baja el volumen del equipo antes de tocar los filtros. El volumen maestro sube o baja todo; la ganancia de cada salida sirve para equilibrar unos parlantes con otros.</p>
-    <div class="vol-row">
-      <span>Volumen maestro <b id="vol-val">${fmtDb(m.gainDb)}</b></span>
-      <input type="range" id="vol" min="-60" max="6" step="1" value="${Math.round(m.gainDb)}" aria-label="Volumen maestro">
-      <button id="btn-mute">${m.mute ? 'Quitar silencio' : 'Silenciar'}</button>
-    </div>
-    ${unprotected ? `<div class="row" style="margin-bottom:12px"><button id="btn-protect" class="primary">Proteger agudos (paso alto ${fmtHz(TWEETER_HPF)})</button></div>` : ''}
-    <div class="out-grid">${rows}</div>
-    ${pi ? `<div class="row" style="margin-top:12px"><button id="btn-save">Guardar en el preset ${pi.current + 1}</button>
-      <span class="note">Úsalo si los cambios se pierden al apagar el DSP.</span></div>` : ''}
-  </section>`;
-  $('vol').addEventListener('input', onVolInput);
-  $('btn-mute').addEventListener('click', () => setMaster({ mute: !S.state.master.mute }));
-  $('btn-protect')?.addEventListener('click', () => protectTweeters().catch((e) => log('ERR', e.message)));
-  $('btn-save')?.addEventListener('click', () => savePreset().catch((e) => log('ERR', e.message)));
-  el.querySelectorAll('.spk-type').forEach((x) => x.addEventListener('change', (e) => setSpeakerType(+e.target.dataset.ch, e.target.value)));
-  el.querySelectorAll('.ch-gain').forEach((x) => x.addEventListener('input', onGainInput));
-  el.querySelectorAll('.ch-mute').forEach((x) => x.addEventListener('change', (e) => setGain(+e.target.dataset.ch, { mute: e.target.checked })));
-  el.querySelectorAll('.ch-phase').forEach((x) => x.addEventListener('change', (e) => setGain(+e.target.dataset.ch, { phase180: e.target.checked })));
-  el.querySelectorAll('.xo[data-xo] input, .xo[data-xo] select').forEach((x) => x.addEventListener('change', (e) => onXoverChange(e).catch((er) => log('ERR', er.message))));
 }
 
 // ---------------------------------------------------------------------------
@@ -925,7 +1294,7 @@ function updateButtons() {
   const on = !!S.wChar;
   $('btn-connect').hidden = on;
   $('btn-disconnect').hidden = !on;
-  for (const id of ['btn-read', 'btn-identify', 'btn-wtest', 'btn-raw', 'opt-keepalive']) $(id).disabled = !on || (id !== 'opt-keepalive' && id !== 'btn-raw' && S.busy > 0);
+  for (const id of ['btn-read', 'btn-identify', 'btn-wtest', 'btn-raw', 'btn-save', 'opt-keepalive']) $(id).disabled = !on || (id !== 'opt-keepalive' && id !== 'btn-raw' && S.busy > 0);
 }
 function errText(e) {
   return (e && (e.message || e.name)) || String(e);
@@ -969,9 +1338,23 @@ function init() {
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   });
+  $('btn-save').addEventListener('click', () => savePreset().catch((e) => log('ERR', e.message)));
+  $('btn-mic').addEventListener('click', () => micTest().catch((e) => log('ERR', e.message)));
+  document.querySelectorAll('.tabbar button').forEach((b) => b.addEventListener('click', () => showTab(b.dataset.tab)));
+  document.addEventListener('click', (e) => { const g = e.target.closest('[data-go]'); if (g) showTab(g.dataset.go); });
+  // Recordar las opciones de la pestaña Ajustes
+  for (const id of ['opt-autoread', 'opt-autoconn']) {
+    try { const v = localStorage.getItem(`dsp-web:${id}`); if (v != null) $(id).checked = v === '1'; } catch { /* nada */ }
+    $(id).addEventListener('change', (e) => { try { localStorage.setItem(`dsp-web:${id}`, e.target.checked ? '1' : '0'); } catch { /* nada */ } });
+  }
+  bindControls();
   if (!navigator.bluetooth) $('nobt').hidden = false;
+  let tab = 'home';
+  try { tab = localStorage.getItem('dsp-web:tab') || 'home'; } catch { /* nada */ }
+  showTab(['home', 'eq', 'out', 'set'].includes(tab) ? tab : 'home');
   updateButtons();
-  renderAll();
+  renderAll(); renderUI();
+  autoReconnect();
   log('INFO', 'Listo. Enciende el DSP, acércate y pulsa "Conectar". Cierra la app del móvil si está conectada al DSP.');
 }
 

@@ -99,13 +99,30 @@ const mock = () => {
   await page.waitForFunction(() => document.querySelector('#summary').textContent.includes('AK810'), null, { timeout: 15000 });
   await page.waitForFunction(() => document.querySelector('#log').textContent.includes('Lectura completa'), null, { timeout: 60000 });
   page.on('dialog', (d) => d.accept());
+  const tab = (t) => page.click(`.tabbar [data-tab="${t}"]`);
+  await tab('set'); await page.click('#adv > summary');
   await page.click('#btn-wtest');
   await page.waitForFunction(() => document.querySelector('#log').textContent.includes('la escritura funciona'), null, { timeout: 15000 });
   console.log('Prueba de escritura segura: OK');
   // Control: volumen maestro con el deslizador
-  await page.$eval('#vol', (el) => { el.value = '-30'; el.dispatchEvent(new Event('input')); });
+  await tab('home');
+  await page.$eval('[data-k="master"]', (el) => { el.value = '-30'; el.dispatchEvent(new Event('input', { bubbles: true })); });
   await page.waitForFunction(() => document.querySelector('#log').textContent.includes('Volumen maestro -30 dB: aplicado'), null, { timeout: 15000 });
   // Proteger agudos (salidas 3-8 del simulador son agudos sin paso alto)
+  // Escribir un valor: tocar el chip del volumen, escribir -12,5 y Enter
+  await page.waitForFunction(() => document.querySelector('#log').textContent.includes('Volumen maestro -30 dB: aplicado'));
+  await page.click('#vol-val');
+  await page.fill('#fine-num', '-12,5');
+  await page.press('#fine-num', 'Enter');
+  await page.waitForFunction(() => document.querySelector('#log').textContent.includes('Volumen maestro -12.5 dB: aplicado'), null, { timeout: 15000 });
+  if (!(await page.$eval('#fine', (el) => el.hidden))) errors.push('La hoja de ajuste fino no se cerró');
+  // Mantener pulsado el deslizador abre la hoja de ajuste fino
+  const vb = await page.$eval('[data-k="master"]', (el) => { const r = el.getBoundingClientRect(); const p = (el.value - el.min) / (el.max - el.min); return { x: r.x + 12 + (r.width - 24) * p, y: r.y + r.height / 2 }; });
+  await page.mouse.move(vb.x, vb.y); await page.mouse.down(); await page.waitForTimeout(700); await page.mouse.up();
+  if (await page.$eval('#fine', (el) => el.hidden)) errors.push('Mantener pulsado no abrió la hoja');
+  await page.click('[data-step="10"]');
+  await page.click('#fine-done');
+  await page.waitForFunction(() => document.querySelector('#log').textContent.includes('Volumen maestro -11.5 dB: aplicado'), null, { timeout: 15000 });
   await page.click('#btn-protect');
   await page.waitForFunction(() => document.querySelector('#log').textContent.includes('Verificado: paso alto activo'), null, { timeout: 30000 });
   // Cambio manual del paso bajo de la salida 9
@@ -115,10 +132,11 @@ const mock = () => {
   await page.$eval('[data-xo="hpf"][data-ch="0"] .xo-on', (el) => { el.checked = false; el.dispatchEvent(new Event('change')); });
   await page.waitForTimeout(500); // deja que se cierre el confirm() antes de sondear la página
   await page.waitForFunction(() => document.querySelector('#log').textContent.includes('Paso alto salida 1: OFF: aplicado'), null, { timeout: 15000 });
+  await tab('set');
   await page.click('#btn-read');
   await page.waitForFunction(() => (document.querySelector('#log').textContent.match(/Lectura completa/g) || []).length >= 2, null, { timeout: 60000 });
   const ctl = await page.evaluate(() => ({
-    vol: document.querySelector('#vol').value,
+    vol: document.querySelector('[data-k="master"]').value,
     lpf9: document.querySelector('[data-xo="lpf"][data-ch="8"] .xo-fc').value,
     hpf3: document.querySelector('[data-xo="hpf"][data-ch="2"] .xo-fc').value,
     hpf1on: document.querySelector('[data-xo="hpf"][data-ch="0"] .xo-on').checked,
@@ -126,6 +144,7 @@ const mock = () => {
   console.log('Control tras releer:', ctl);
 
   // --- Ecualizador general: arrastrar la banda de 1 kHz hacia arriba en modo cuerda ---
+  await tab('eq');
   const box = await page.$eval('#eq-svg', (el) => { el.scrollIntoView(); const r = el.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; });
   const sx = box.w / 640, sy = box.h / 360;
   const px = box.x + (40 + (17 * (640 - 40 - 14)) / 30) * sx; // banda 17 = 1 kHz
@@ -145,7 +164,10 @@ const mock = () => {
     // en el simulador las salidas 1-8 son tweeters, 9-10 subwoofer: 1 kHz no se aplica a ninguna
   }
   // --- Cambiar el tipo de la salida 3 a rango completo: ahora sí recibe el general en 1 kHz ---
+  await tab('out');
   await page.selectOption('.spk-type[data-ch="2"]', 'full');
+  // Al elegir el tipo se proponen sus filtros (se acepta): paso alto 80 Hz en la salida 3
+  await page.waitForFunction(() => document.querySelector('#log').textContent.includes('Paso alto salida 3: 80 Hz Linkwitz-Riley 24 dB/oct (sugerido): aplicado'), null, { timeout: 15000 });
   await page.waitForFunction(() => document.querySelector('#eq-status')?.textContent.includes('Todo enviado'), null, { timeout: 30000 });
   const after = await page.evaluate(() => { const b = window.__mock.eq[2][17]; return ((b[2] | (b[3] << 8)) << 16 >> 16) / 100; });
   const v2 = await page.evaluate(() => ({ verified: document.querySelector('#log').textContent.includes('El envío de EQ completo funciona'),
@@ -154,27 +176,38 @@ const mock = () => {
   // Antes del cambio de tipo nada debía enviarse (1 kHz está fuera del rango de tweeter y subwoofer).
   if (!(after > 0) || !v2.verified || eqRes.multi + eqRes.single !== 0 || eqRes.tw1k !== 0) errors.push('EQ general mal aplicado');
   // --- Vista por salida: un tweeter no muestra frecuencias por debajo de 2 kHz ---
+  await tab('eq');
   await page.selectOption('#eq-view', '0');
   const pts = await page.$$eval('#eq-svg circle', (c) => c.length);
   console.log('Puntos visibles en la vista del tweeter:', pts);
   if (pts !== 11) errors.push('La vista del tweeter debería mostrar 11 bandas (2k-20k)');
   // --- Ganancia por salida ---
-  await page.$eval('.ch-gain[data-ch="4"]', (el) => { el.value = '-4.5'; el.dispatchEvent(new Event('input')); });
+  await page.$eval('[data-k="gain:4"]', (el) => { el.value = '-4.5'; el.dispatchEvent(new Event('input', { bubbles: true })); });
   await page.waitForFunction(() => document.querySelector('#log').textContent.includes('Ganancia salida 5: -4.5 dB: aplicado'), null, { timeout: 15000 });
   // --- Preset: guardar en el espacio 1, cambiar algo, cargar y comprobar que vuelve ---
   page.removeAllListeners('dialog');
   page.on('dialog', (d) => (d.type() === 'prompt' ? d.accept('Prueba') : d.accept()));
+  await tab('set');
   await page.click('[data-save="0"]');
   await page.waitForFunction(() => document.querySelector('#log').textContent.includes('Guardado "Prueba"'), null, { timeout: 5000 });
-  await page.$eval('.ch-gain[data-ch="4"]', (el) => { el.value = '-10'; el.dispatchEvent(new Event('input')); });
+  await page.$eval('[data-k="gain:4"]', (el) => { el.value = '-10'; el.dispatchEvent(new Event('input', { bubbles: true })); });
   await page.waitForFunction(() => document.querySelector('#log').textContent.includes('Ganancia salida 5: -10 dB: aplicado'), null, { timeout: 15000 });
   await page.click('[data-load="0"]');
   await page.waitForFunction(() => (document.querySelector('#log').textContent.match(/Lectura completa/g) || []).length >= 3, null, { timeout: 90000 });
-  const g5 = await page.$eval('.ch-gain[data-ch="4"]', (el) => el.value);
+  const g5 = await page.$eval('[data-k="gain:4"]', (el) => el.value);
   console.log('Ganancia salida 5 tras cargar el preset:', g5);
   if (g5 !== '-4.5') errors.push('El preset no restauró la ganancia');
+  // Ganancia común: -3 dB a todas las salidas en uso
+  const before = await page.evaluate(() => window.__mock.gains.map((b) => ((b[0] | (b[1] << 8)) << 16 >> 16) / 100));
+  await tab('home');
+  await page.$eval('[data-k="offset"]', (el) => { el.value = '-3'; el.dispatchEvent(new Event('input', { bubbles: true })); });
+  await page.waitForFunction(() => document.querySelector('#log').textContent.includes('(común -3 dB): aplicado'), null, { timeout: 15000 });
+  await page.waitForTimeout(1500);
+  const afterG = await page.evaluate(() => window.__mock.gains.map((b) => ((b[0] | (b[1] << 8)) << 16 >> 16) / 100));
+  console.log('Ganancias antes/después de la común -3 dB:', before.join(' '), '|', afterG.join(' '));
+  if (!before.every((g, i) => Math.abs(afterG[i] - Math.max(-60, g - 3)) < 0.01)) errors.push('La ganancia común no se aplicó a todas las salidas');
   await page.screenshot({ path: path.resolve(__dirname, '../dist/captura-eq.png'), fullPage: true });
-  if (ctl.vol !== '-30' || ctl.lpf9 !== '63' || ctl.hpf3 !== '3000' || ctl.hpf1on) errors.push('El estado releído no coincide con lo escrito');
+  if (ctl.vol !== '-11.5' || ctl.lpf9 !== '63' || ctl.hpf3 !== '3000' || ctl.hpf1on) errors.push('El estado releído no coincide con lo escrito');
   const res = await page.evaluate(() => ({
     summary: document.querySelector('#summary').innerText,
     state: document.querySelector('#state').innerText.slice(0, 1500),

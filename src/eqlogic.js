@@ -8,16 +8,36 @@ export const GENERAL_LIMIT = 12; // la capa general se limita a ±12 dB
 
 // Tipo de parlante de cada salida. `range` = bandas de EQ que se muestran y a las que
 // se aplica el EQ general. Son rangos orientativos de cada tipo de parlante.
+// `xo` = filtros sugeridos al elegir el tipo: [frecuencia Hz, tipo] o null (desactivado).
+// Tipo 11 = Linkwitz-Riley 24 dB/oct. Son puntos de partida habituales, no valores exactos.
 export const SPEAKER_TYPES = {
-  tweeter: { name: 'Tweeter (agudos)', range: [2000, 20000] },
-  midhigh: { name: 'Medio-agudo', range: [1000, 20000] },
-  mid: { name: 'Medio', range: [250, 8000] },
-  midbass: { name: 'Medio-grave (puerta)', range: [40, 5000] },
-  full: { name: 'Rango completo', range: [20, 20000] },
-  woofer: { name: 'Bajo (woofer)', range: [25, 1000] },
-  sub: { name: 'Subwoofer', range: [20, 250] },
-  none: { name: 'Sin usar', range: null },
+  tweeter: { name: 'Tweeter (agudos)', short: 'Tweeter', range: [2000, 20000], xo: { hpf: [3500, 11], lpf: null } },
+  midhigh: { name: 'Medio-agudo', short: 'Medio-agudo', range: [1000, 20000], xo: { hpf: [500, 11], lpf: null } },
+  mid: { name: 'Medio', short: 'Medio', range: [250, 8000], xo: { hpf: [250, 11], lpf: [3500, 11] } },
+  midbass: { name: 'Medio-grave (puerta)', short: 'Medio-grave', range: [40, 5000], xo: { hpf: [80, 11], lpf: [3500, 11] } },
+  full: { name: 'Rango completo', short: 'Completo', range: [20, 20000], xo: { hpf: [80, 11], lpf: null } },
+  woofer: { name: 'Bajo (woofer)', short: 'Woofer', range: [25, 1000], xo: { hpf: [30, 11], lpf: [500, 11] } },
+  sub: { name: 'Subwoofer', short: 'Subwoofer', range: [20, 250], xo: { hpf: [25, 11], lpf: [80, 11] } },
+  none: { name: 'Sin usar', short: 'Sin usar', range: null, xo: null },
 };
+
+// Filtros sugeridos para un tipo, con la forma que usa hpfSet/lpfSet.
+// Un filtro "desactivado" conserva la frecuencia y el tipo actuales (solo pone bypass).
+export function suggestedFilters(type, cur = {}) {
+  const xo = SPEAKER_TYPES[type]?.xo;
+  if (!xo) return null;
+  const mk = (sug, c, defFc) => (sug ? { fc: sug[0], type: sug[1], bypass: false } : { fc: c?.fc ?? defFc, type: c?.type ?? 11, bypass: true });
+  return { hpf: mk(xo.hpf, cur.hpf, 20), lpf: mk(xo.lpf, cur.lpf, 20000) };
+}
+export const sameFilter = (a, b) => !!a && !!b && a.bypass === b.bypass && (a.bypass || (a.fc === b.fc && a.type === b.type));
+
+// Ganancia común: la ganancia final de cada salida = propia + común (límites del DSP).
+export const GAIN_MIN = -60;
+export const GAIN_MAX = 6;
+export const OFFSET_MIN = -30;
+export const OFFSET_MAX = 6;
+export const finalChannelGain = (own, offset) => Math.round(clamp(own + offset, GAIN_MIN, GAIN_MAX) * 10) / 10;
+
 // Código `spk` del DSP (OUTMODE) → tipo por defecto.
 const SPK_TO_TYPE = { 0: 'none', 1: 'woofer', 2: 'mid', 3: 'midbass', 4: 'tweeter', 6: 'midhigh', 7: 'full', 8: 'sub' };
 export const defaultSpeakerType = (spk) => SPK_TO_TYPE[spk] || 'full';
