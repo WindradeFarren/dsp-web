@@ -1,0 +1,865 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Diagnóstico DSP</title>
+<style>
+:root {
+  --bg: #f5f6f8; --panel: #ffffff; --text: #1c1f24; --muted: #6b7280; --border: #dde1e6;
+  --accent: #2563eb; --accent-text: #ffffff; --ok: #15803d; --warn: #b45309; --bad: #b91c1c;
+  --code-bg: #f0f2f5; --log-bg: #0f1419; --log-text: #d6dde6;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #111418; --panel: #1a1e24; --text: #e6e9ee; --muted: #9aa3ae; --border: #2c323b;
+    --accent: #4f8cff; --accent-text: #0b0e12; --ok: #4ade80; --warn: #fbbf24; --bad: #f87171;
+    --code-bg: #232831; --log-bg: #0b0e12; --log-text: #cfd6df;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+header { padding: 16px; border-bottom: 1px solid var(--border); background: var(--panel); }
+header h1 { margin: 0; font-size: 20px; }
+header p { margin: 4px 0 0; color: var(--muted); font-size: 14px; }
+main { max-width: 1280px; margin: 0 auto; padding: 16px; display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+@media (max-width: 900px) { main { grid-template-columns: minmax(0, 1fr); } }
+.col { display: grid; gap: 16px; align-content: start; min-width: 0; }
+.card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 14px; min-width: 0; }
+.card h2, .card h3 { margin: 0 0 10px; font-size: 16px; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+button { font: inherit; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--border); background: var(--panel); color: var(--text); cursor: pointer; }
+button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); font-weight: 600; }
+button:disabled { opacity: .5; cursor: not-allowed; }
+button[hidden] { display: none; }
+label { display: inline-flex; gap: 6px; align-items: center; font-size: 14px; }
+input[type=number], input[type=text], select { font: inherit; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); }
+input[type=number] { width: 70px; }
+#status { display: inline-flex; gap: 8px; align-items: center; font-weight: 600; }
+#status::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--muted); }
+#status[data-kind=connecting]::before { background: var(--warn); }
+#status[data-kind=connected]::before { background: var(--ok); }
+.note, .muted { color: var(--muted); font-size: 13px; }
+.bad { color: var(--bad); font-weight: 600; }
+code { background: var(--code-bg); padding: 1px 5px; border-radius: 4px; }
+.alert { background: var(--panel); border: 1px solid var(--bad); border-left-width: 5px; border-radius: 10px; padding: 12px 14px; grid-column: 1 / -1; }
+.alert[hidden] { display: none; }
+.tbl-wrap { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--border); vertical-align: top; white-space: nowrap; }
+th { color: var(--muted); font-weight: 600; }
+details { border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; margin-bottom: 6px; }
+summary { cursor: pointer; font-weight: 600; }
+progress { width: 100%; }
+progress[hidden] { display: none; }
+#log { background: var(--log-bg); color: var(--log-text); font: 12px/1.4 ui-monospace, Consolas, monospace; border-radius: 8px; padding: 8px; height: 460px; overflow: auto; }
+.log-row { display: grid; grid-template-columns: 92px 44px minmax(0, 1fr); gap: 6px; padding: 2px 0; border-bottom: 1px solid #ffffff10; }
+.log-row .txt { white-space: pre-wrap; word-break: break-all; }
+.log-row .ts { opacity: .6; }
+.k-TX .kind { color: #60a5fa; } .k-RX .kind { color: #4ade80; } .k-ERR .kind, .k-ERR .txt { color: #f87171; }
+.k-WARN .kind { color: #fbbf24; } .k-OK .kind { color: #4ade80; } .k-RAW .kind { color: #a78bfa; } .k-INFO .kind { color: #94a3b8; }
+.grid2 { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Diagnóstico DSP LD8A10P</h1>
+  <p>Herramienta de solo lectura vía Bluetooth. No cambia la configuración del equipo salvo que envíes un comando manual que lo haga.</p>
+</header>
+<main>
+  <div id="nobt" class="alert" hidden>
+    <b>Este navegador no permite Bluetooth en esta página.</b>
+    Usa <b>Chrome</b> o <b>Edge</b> en un PC con Bluetooth (o Chrome en Android).
+    En <b>iPhone/iPad</b> ningún navegador normal (Safari, Chrome, Edge) tiene Bluetooth web: usa la app gratuita <b>Bluefy</b> y abre esta página desde ella.
+    Si ya usas Chrome y abriste el archivo con doble clic, prueba a servirlo en local: abre una terminal en la carpeta del archivo,
+    ejecuta <code>python -m http.server 8000</code> y entra en <code>http://localhost:8000/dsp-diagnostico.html</code>.
+    En Linux puede hacer falta activar <code>chrome://flags/#enable-experimental-web-platform-features</code>.
+  </div>
+  <div class="col">
+    <section class="card">
+      <h2>Conexión</h2>
+      <div class="row" style="margin-bottom:10px">
+        <span id="status" data-kind="idle"><span>Desconectado</span></span>
+      </div>
+      <div class="row" style="margin-bottom:10px">
+        <button id="btn-connect" class="primary">Conectar</button>
+        <button id="btn-disconnect" hidden>Desconectar</button>
+        <button id="btn-identify">Identificar</button>
+        <button id="btn-read" class="primary">Leer todo</button>
+      </div>
+      <progress id="progress" hidden></progress>
+      <div class="grid2" style="margin-top:10px">
+        <label><input type="checkbox" id="opt-all"> Mostrar todos los dispositivos</label>
+        <label><input type="checkbox" id="opt-keepalive"> Keep-alive cada 6 s</label>
+        <label><input type="checkbox" id="opt-raw"> Ver paquetes BLE en bruto</label>
+        <label>Escritura
+          <select id="opt-write">
+            <option value="auto">Automática</option>
+            <option value="with">Con respuesta</option>
+            <option value="without">Sin respuesta</option>
+          </select>
+        </label>
+        <label>Salidas <input type="number" id="cfg-out" value="8" min="1" max="32"></label>
+        <label>Bandas EQ <input type="number" id="cfg-bands" value="31" min="1" max="31"></label>
+      </div>
+      <p class="note">Salidas y bandas se rellenan solas si el modelo se reconoce. Si no, ajústalas antes de "Leer todo".</p>
+    </section>
+    <section class="card">
+      <h2>Equipo</h2>
+      <div id="summary"></div>
+    </section>
+    <div id="state" class="col"></div>
+  </div>
+  <div class="col">
+    <section class="card">
+      <h2>Registro</h2>
+      <div class="row" style="margin-bottom:8px">
+        <button id="btn-copy">Copiar</button>
+        <button id="btn-download">Descargar .txt</button>
+        <button id="btn-show">Ver como texto</button>
+        <button id="btn-clear">Limpiar</button>
+      </div>
+      <div id="log" aria-live="polite"></div>
+      <textarea id="export" hidden readonly rows="10" style="width:100%;margin-top:8px;font:12px ui-monospace,monospace"></textarea>
+      <p class="note">Cuando termines, descarga el registro y compártelo: con él se completan los puntos pendientes del protocolo.</p>
+    </section>
+    <section class="card">
+      <h2>Comando manual</h2>
+      <div class="row">
+        <label>Cmd (hex) <input type="text" id="raw-cmd" value="1001" size="6"></label>
+        <label>Payload (hex) <input type="text" id="raw-payload" placeholder="p. ej. 00 08" size="18"></label>
+        <label><input type="checkbox" id="raw-broadcast"> Dirección FFFF</label>
+        <button id="btn-raw">Enviar</button>
+      </div>
+      <p class="note">Los comandos de lectura (GET) son seguros. Los que modifican el equipo (SET, reset, presets) piden confirmación.</p>
+    </section>
+  </div>
+</main>
+<script type="module">
+// Generado a partir de assets/devs_app.xml y del recurso DevSrcList de la app original.
+const MODELS = {"61698": {"name": "AK1216", "outputs": 16, "inputs": 22, "eqBands": 31, "eqFreqs": [20, 25, 31, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000], "inSrc": [0, 1, 2, 3, 4, 5, 6, 8], "inputNames": ["HiLevel 1", "HiLevel 2", "HiLevel 3", "HiLevel 4", "HiLevel 5", "HiLevel 6", "AUX 1", "AUX 2", "AUX 3", "AUX 4", "AUX 5", "AUX 6", "Bluetooth L", "Bluetooth R", "Player L", "Player R", "TypeC L", "TypeC R", "S/PDIF L", "S/PDIF R", "COAX L", "COAX R"]}, "61697": {"name": "AK0608", "outputs": 8, "inputs": 12, "eqBands": 31, "eqFreqs": [20, 25, 31, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000], "inSrc": [0, 1, 2, 3, 4, 6], "inputNames": ["HiLevel 1", "HiLevel 2", "HiLevel 3", "HiLevel 4", "AUX 1", "AUX 2", "Bluetooth L", "Bluetooth R", "Player L", "Player R", "S/PDIF L", "S/PDIF R"]}, "61699": {"name": "AK68C", "outputs": 8, "inputs": 18, "eqBands": 31, "eqFreqs": [20, 25, 31, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000], "inSrc": [0, 1, 2, 3, 6, 7], "inputNames": ["HiLevel 1", "HiLevel 2", "HiLevel 3", "HiLevel 4", "HiLevel 5", "HiLevel 6", "AUX 1", "AUX 2", "Bluetooth L", "Bluetooth R", "S/PDIF L", "S/PDIF R", "LowLevel 1", "LowLevel 2", "LowLevel 3", "LowLevel 4", "LowLevel 5", "LowLevel 6"]}, "61700": {"name": "AKF8", "outputs": 8, "inputs": 12, "eqBands": 31, "eqFreqs": [20, 25, 31, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000], "inSrc": [0, 1, 3, 4, 6], "inputNames": ["HiLevel/AUX 1", "HiLevel/AUX 2", "HiLevel/AUX 3", "HiLevel/AUX 4", "HiLevel/AUX 5", "HiLevel/AUX 6", "Bluetooth L", "Bluetooth R", "Player L", "Player R", "S/PDIF L", "S/PDIF R"]}, "61701": {"name": "AK610", "outputs": 10, "inputs": 14, "eqBands": 31, "eqFreqs": [20, 25, 31, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000], "inSrc": [0, 1, 3, 4, 6, 8], "inputNames": ["HiLevel/AUX 1", "HiLevel/AUX 2", "HiLevel/AUX 3", "HiLevel/AUX 4", "HiLevel/AUX 5", "HiLevel/AUX 6", "Bluetooth L", "Bluetooth R", "Player L", "Player R", "S/PDIF L", "S/PDIF R", "COAX L", "COAX R"]}, "61702": {"name": "AK608BS", "outputs": 8, "inputs": 14, "eqBands": 31, "eqFreqs": [20, 25, 31, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000], "inSrc": [0, 1, 2, 3, 4, 6, 8], "inputNames": ["HiLevel 1", "HiLevel 2", "HiLevel 3", "HiLevel 4", "AUX 1", "AUX 2", "Bluetooth L", "Bluetooth R", "Player L", "Player R", "S/PDIF L", "S/PDIF R", "COAX L", "COAX R"]}, "61703": {"name": "AK810", "outputs": 10, "inputs": 14, "eqBands": 31, "eqFreqs": [20, 25, 31, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000], "inSrc": [0, 1, 2, 3, 4, 6], "inputNames": ["HiLevel1", "HiLevel 2", "HiLevel 3", "HiLevel 4", "HiLevel 5", "HiLevel 6", "AUX 1", "AUX 2", "Bluetooth L", "Bluetooth R", "Player L", "Player R", "S/PDIF L", "S/PDIF R"]}, "61704": {"name": "AK610P", "outputs": 10, "inputs": 16, "eqBands": 31, "eqFreqs": [20, 25, 31, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000], "inSrc": [0, 1, 2, 3, 4, 6, 8], "inputNames": ["HiLevel 1", "HiLevel 2", "HiLevel 3", "HiLevel 4", "HiLevel 5", "HiLevel 6", "AUX 1", "AUX 2", "Bluetooth L", "Bluetooth R", "Player L", "Player R", "S/PDIF L", "S/PDIF R", "COAX L", "COAX R"]}, "61705": {"name": "AK810BS", "outputs": 10, "inputs": 18, "eqBands": 31, "eqFreqs": [20, 25, 31, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000], "inSrc": [0, 1, 2, 3, 4, 6, 8], "inputNames": ["HiLevel 1", "HiLevel 2", "HiLevel 3", "HiLevel 4", "HiLevel 5", "HiLevel 6", "AUX 1", "AUX 2", "AUX 3", "AUX 4", "Bluetooth L", "Bluetooth R", "Player L", "Player R", "S/PDIF L", "S/PDIF R", "COAX L", "COAX R"]}, "61706": {"name": "AK600", "outputs": 6, "inputs": 12, "eqBands": 31, "eqFreqs": [20, 25, 31, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000], "inSrc": [0, 1, 2, 3, 4, 6], "inputNames": ["HiLevel 1", "HiLevel 2", "HiLevel 3", "HiLevel 4", "AUX 1", "AUX 2", "Bluetooth L", "Bluetooth R", "Player L", "Player R", "S/PDIF L", "S/PDIF R"]}, "61707": {"name": "AK808", "outputs": 8, "inputs": 12, "eqBands": 31, "eqFreqs": [20, 25, 31, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000], "inSrc": [0, 1, 3, 6], "inputNames": ["HiLevel 1", "HiLevel 2", "HiLevel 3", "HiLevel 4", "HiLevel 5", "HiLevel 6", "HiLevel 7", "HiLevel 8", "Bluetooth L", "Bluetooth R", "S/PDIF L", "S/PDIF R"]}, "61712": {"name": "AX-812", "outputs": 12, "inputs": 14, "eqBands": 31, "eqFreqs": [20, 25, 31, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000], "inSrc": [0, 1, 2, 3, 4, 6], "inputNames": ["HiLevel1", "HiLevel 2", "HiLevel 3", "HiLevel 4", "HiLevel 5", "HiLevel 6", "AUX 1", "AUX 2", "Bluetooth L", "Bluetooth R", "Player L", "Player R", "S/PDIF L", "S/PDIF R"]}, "61713": {"name": "DB100.4", "outputs": 10, "inputs": 16, "eqBands": 31, "eqFreqs": [20, 25, 31, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000], "inSrc": [0, 1, 2, 3, 4, 6, 7], "inputNames": ["HiLevel1", "HiLevel 2", "HiLevel 3", "HiLevel 4", "AUX 1", "AUX 2", "Bluetooth L", "Bluetooth R", "Player L", "Player R", "S/PDIF L", "S/PDIF R", "LowLevel 1", "LowLevel 2", "LowLevel 3", "LowLevel 4"]}, "61716": {"name": "DAP810", "outputs": 10, "inputs": 12, "eqBands": 31, "eqFreqs": [20, 25, 31, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000], "inSrc": [0, 1, 3, 4], "inputNames": ["HiLevel 1", "HiLevel 2", "HiLevel 3", "HiLevel 4", "HiLevel 5", "HiLevel 6", "HiLevel 7", "HiLevel 8", "Bluetooth L", "Bluetooth R", "Player L", "Player R"]}, "61717": {"name": "DB100.6", "outputs": 8, "inputs": 20, "eqBands": 31, "eqFreqs": [20, 25, 31, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000], "inSrc": [0, 1, 2, 3, 4, 6, 7], "inputNames": ["HiLevel 1", "HiLevel 2", "HiLevel 3", "HiLevel 4", "HiLevel 5", "HiLevel 6", "AUX 1", "AUX 2", "Bluetooth L", "Bluetooth R", "Player L", "Player R", "S/PDIF L", "S/PDIF R", "LowLevel 1", "LowLevel 2", "LowLevel 3", "LowLevel 4", "LowLevel 5", "LowLevel 6"]}, "61719": {"name": "TAG812-60.8", "outputs": 12, "inputs": 10, "eqBands": 31, "eqFreqs": [20, 25, 31, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000], "inSrc": [0, 1, 3, 4, 6], "inputNames": ["HiLevel1", "HiLevel 2", "HiLevel 3", "HiLevel 4", "Bluetooth L", "Bluetooth R", "Player L", "Player R", "S/PDIF L", "S/PDIF R"]}, "61720": {"name": "OT480S", "outputs": 8, "inputs": 14, "eqBands": 31, "eqFreqs": [20, 25, 31, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000], "inSrc": [0, 1, 2, 3, 4, 6], "inputNames": ["HiLevel 1", "HiLevel 2", "HiLevel 3", "HiLevel 4", "AUX 1", "AUX 2", "AUX 3", "AUX 4", "Bluetooth L", "Bluetooth R", "Player L", "Player R", "S/PDIF L", "S/PDIF R"]}, "61721": {"name": "DSP-810S", "outputs": 10, "inputs": 14, "eqBands": 31, "eqFreqs": [20, 25, 31, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000], "inSrc": [0, 1, 3, 4, 6], "inputNames": ["HiLevel 1", "HiLevel 2", "HiLevel 3", "HiLevel 4", "HiLevel 5", "HiLevel 6", "HiLevel 7", "HiLevel 8", "Bluetooth L", "Bluetooth R", "Player L", "Player R", "S/PDIF L", "S/PDIF R"]}, "61728": {"name": "G-142", "outputs": 10, "inputs": 16, "eqBands": 31, "eqFreqs": [20, 25, 31, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000], "inSrc": [0, 1, 2, 3, 4, 6], "inputNames": ["HiLevel 1", "HiLevel 2", "HiLevel 3", "HiLevel 4", "HiLevel 5", "HiLevel 6", "HiLevel 7", "HiLevel 8", "AUX L", "AUX R", "Bluetooth L", "Bluetooth R", "Player L", "Player R", "S/PDIF L", "S/PDIF R"]}, "61729": {"name": "KCK-8", "outputs": 10, "inputs": 18, "eqBands": 31, "eqFreqs": [20, 25, 31, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000], "inSrc": [0, 1, 2, 3, 4, 6, 8], "inputNames": ["HiLevel 1", "HiLevel 2", "HiLevel 3", "HiLevel 4", "HiLevel 5", "HiLevel 6", "HiLevel 7", "HiLevel 8", "AUX L", "AUX R", "Bluetooth L", "Bluetooth R", "Player L", "Player R", "S/PDIF L", "S/PDIF R", "COAX L", "COAX R"]}, "61722": {"name": "TAG812-80.6", "outputs": 10, "inputs": 10, "eqBands": 31, "eqFreqs": [20, 25, 31, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000], "inSrc": [0, 1, 3, 4, 6], "inputNames": ["HiLevel 1", "HiLevel 2", "HiLevel 3", "HiLevel 4", "Bluetooth L", "Bluetooth R", "Player L", "Player R", "S/PDIF L", "PDIF R"]}, "61731": {"name": "ONE-100.8", "outputs": 10, "inputs": 14, "eqBands": 31, "eqFreqs": [20, 25, 31, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000], "inSrc": [0, 1, 3, 4, 6], "inputNames": ["HiLevel 1", "HiLevel 2", "HiLevel 3", "HiLevel 4", "HiLevel 5", "HiLevel 6", "HiLevel 7", "HiLevel 8", "Bluetooth L", "Bluetooth R", "Player L", "Player R", "S/PDIF L", "S/PDIF R"]}};
+
+// Protocolo BLE del DSP LD8A10P (reconstruido a partir de la app Android v5.4.6).
+// Ver docs/PROTOCOLO.md para la descripción completa.
+
+const BLE = {
+  SERVICE: 0xae30,
+  CHAR_WRITE: 0xae01,   // escritura de comandos
+  CHAR_NOTIFY: 0xae02,  // respuestas (notify)
+  CHUNK: 20,            // la app original fragmenta en paquetes de 20 bytes
+};
+
+const BROADCAST_ADDR = 0xffff;
+
+const CMD = {
+  ACK: 0x0001,
+  LINK_STATUS_GET: 0x0002,      // keep-alive
+  DEV_INFO_GET: 0x0003,         // se envía a la dirección 0xFFFF
+  DEV_INFO_SET: 0x0004,
+  PASSWORD_GET: 0x0005,
+  PASSWORD_SET: 0x0006,
+  DEV_RESET: 0x0007,            // reset de fábrica
+
+  PRESET_INFO_GET: 0x0101,
+  PRESET_INFO_SET: 0x0102,
+  PRESET_NAME_GET: 0x0103,
+  PRESET_NAME_MULTI_GET: 0x0104,
+  PRESET_SAVE: 0x0105,
+  PRESET_LOAD: 0x0106,
+  PRESET_DEL: 0x0107,
+  PRESET_COPY: 0x0108,
+
+  GAIN_GET: 0x0201, GAIN_MULTI_GET: 0x0202,
+  GAIN_SET: 0x0301, GAIN_MULTI_SET: 0x0302,
+
+  DELAY_GET: 0x0401, DELAY_MULTI_GET: 0x0402, DELAY_MODE_GET: 0x0403,
+  DELAY_SET: 0x0501, DELAY_MULTI_SET: 0x0502, DELAY_MODE_SET: 0x0503, DELAY_BYPASS_SET: 0x0504,
+
+  EQ_GET: 0x0601, EQ_MULTI_GET: 0x0602,
+  EQ_SET: 0x0701, EQ_MULTI_SET: 0x0702, EQ_BYPASS_SET: 0x0703, EQ_RESET: 0x0704,
+
+  HPF_GET: 0x0801, HPF_MULTI_GET: 0x0802,
+  HPF_SET: 0x0901, HPF_MULTI_SET: 0x0902,
+
+  LPF_GET: 0x0a01, LPF_MULTI_GET: 0x0a02,
+  LPF_SET: 0x0b01, LPF_MULTI_SET: 0x0b02,
+
+  OUTMODE_GET: 0x0c01, OUTMODE_MULTI_GET: 0x0c02,
+  OUTMODE_SET: 0x0d01, OUTMODE_MULTI_SET: 0x0d02,
+
+  BOOSTER_GET: 0x0e01, BOOSTER_MULTI_GET: 0x0e02,
+  BOOSTER_SET: 0x0f01, BOOSTER_MULTI_SET: 0x0f02,
+
+  MASTERVOL_GET: 0x1001, MASTERVOL_SET: 0x1101,
+  REMOUT_GET: 0x1201, REMOUT_SET: 0x1301,
+  NOISEGATE_GET: 0x1401, NOISEGATE_SET: 0x1501,
+  INSRC_GET: 0x1601, INSRC_SET: 0x1701,
+  MIX_GET: 0x1801, MIX_MULTI_GET: 0x1802,
+  MIX_SET: 0x1901, MIX_MULTI_SET: 0x1902,
+  SRC_ATTEN_GET: 0x1b01, SRC_ATTEN_SET: 0x1c01,
+};
+
+// Tipos de filtro HPF/LPF: el byte "Type" es el índice en esta lista.
+const XOVER_TYPES = [
+  'Butterworth 6 dB/oct', 'Butterworth 12 dB/oct', 'Butterworth 18 dB/oct',
+  'Butterworth 24 dB/oct', 'Butterworth 36 dB/oct', 'Butterworth 48 dB/oct',
+  'Bessel 12 dB/oct', 'Bessel 24 dB/oct', 'Bessel 36 dB/oct', 'Bessel 48 dB/oct',
+  'Linkwitz-Riley 12 dB/oct', 'Linkwitz-Riley 24 dB/oct',
+  'Linkwitz-Riley 36 dB/oct', 'Linkwitz-Riley 48 dB/oct',
+];
+
+const INPUT_SOURCES = {
+  0: 'OFF', 1: 'HiLevel', 2: 'AUX', 3: 'Bluetooth', 4: 'Player',
+  5: 'TypeC', 6: 'S/PDIF', 7: 'LowLevel', 8: 'COAX',
+};
+
+// ---------------------------------------------------------------------------
+// Utilidades little-endian
+// ---------------------------------------------------------------------------
+const u16 = (v) => [v & 0xff, (v >> 8) & 0xff];
+const s16 = (v) => u16(v & 0xffff);
+const readU16 = (b, i) => b[i] | (b[i + 1] << 8);
+const readS16 = (b, i) => { const v = readU16(b, i); return v & 0x8000 ? v - 0x10000 : v; };
+const readS8 = (b, i) => (b[i] & 0x80 ? b[i] - 0x100 : b[i]);
+
+// Checksum: complemento a dos (16 bits) de la suma de los bytes del payload.
+function checksum(payload) {
+  let sum = 0;
+  for (const b of payload) sum = (sum + (b & 0xff)) & 0xffff;
+  return (-sum) & 0xffff;
+}
+
+// Trama: 55 FF | addr(LE16) | cmd(LE16) | len(LE16) | payload | chk(LE16)
+function buildFrame(addr, cmd, payload = []) {
+  const p = Array.from(payload, (x) => x & 0xff);
+  return Uint8Array.from([
+    0x55, 0xff, ...u16(addr), ...u16(cmd), ...u16(p.length), ...p, ...u16(checksum(p)),
+  ]);
+}
+
+function parseFrame(bytes) {
+  const b = bytes instanceof Uint8Array ? bytes : Uint8Array.from(bytes);
+  if (b.length < 10 || b[0] !== 0x55) throw new Error('Trama inválida');
+  const len = readU16(b, 6);
+  if (b.length < len + 10) throw new Error('Trama incompleta');
+  const payload = b.slice(8, 8 + len);
+  const chk = readU16(b, 8 + len);
+  if (chk !== checksum(payload)) throw new Error('Checksum incorrecto');
+  return { addr: readU16(b, 2), cmd: readU16(b, 4), payload, raw: b.slice(0, len + 10) };
+}
+
+// Reensamblador de notificaciones BLE (las respuestas llegan en trozos).
+class FrameAssembler {
+  constructor(onFrame, onError = () => {}) {
+    this.buf = [];
+    this.onFrame = onFrame;
+    this.onError = onError;
+  }
+  push(chunk) {
+    for (const x of chunk) this.buf.push(x);
+    for (;;) {
+      const start = this.buf.indexOf(0x55);
+      if (start < 0) { this.buf = []; return; }
+      if (start > 0) this.buf.splice(0, start);
+      if (this.buf.length < 8) return;
+      const total = readU16(this.buf, 6) + 10;
+      if (total > 2048) { this.buf.shift(); continue; }
+      if (this.buf.length < total) return;
+      const frame = this.buf.splice(0, total);
+      try { this.onFrame(parseFrame(frame)); } catch (e) { this.onError(e, frame); }
+    }
+  }
+}
+
+function chunk(frame, size = BLE.CHUNK) {
+  const out = [];
+  for (let i = 0; i < frame.length; i += size) out.push(frame.slice(i, i + size));
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Constructores de comandos (addr = ProId del equipo, obtenido con devInfoGet)
+// Unidades "de usuario": dB, Hz, ms. La conversión a enteros se hace aquí.
+// ---------------------------------------------------------------------------
+const db100 = (db) => s16(Math.round(db * 100));
+const GROUP_OUT = 0; // la app siempre usa 0 (salidas)
+
+const cmd = {
+  devInfoGet: () => buildFrame(BROADCAST_ADDR, CMD.DEV_INFO_GET),
+  linkStatus: (a) => buildFrame(a, CMD.LINK_STATUS_GET),
+  passwordGet: (a) => buildFrame(a, CMD.PASSWORD_GET),
+  presetInfoGet: (a) => buildFrame(a, CMD.PRESET_INFO_GET),
+  presetNamesGet: (a) => buildFrame(a, CMD.PRESET_NAME_MULTI_GET),
+  presetLoad: (a, idx) => buildFrame(a, CMD.PRESET_LOAD, [idx]),
+  presetSave: (a, idx, name) => {
+    const bytes = new TextEncoder().encode(name.padEnd(20, ' ')).slice(0, 20);
+    return buildFrame(a, CMD.PRESET_SAVE, [idx, ...bytes]);
+  },
+  presetDelete: (a, idx) => buildFrame(a, CMD.PRESET_DEL, [idx]),
+
+  masterVolGet: (a) => buildFrame(a, CMD.MASTERVOL_GET),
+  masterVolSet: (a, { gainDb, mute = false, phase = 0 }) =>
+    buildFrame(a, CMD.MASTERVOL_SET, [...db100(gainDb), mute ? 1 : 0, phase]),
+
+  gainMultiGet: (a, outCount) => buildFrame(a, CMD.GAIN_MULTI_GET, [GROUP_OUT, outCount]),
+  gainSet: (a, ch, { gainDb, mute = false, phase180 = false }) =>
+    buildFrame(a, CMD.GAIN_SET, [GROUP_OUT, ch, ...db100(gainDb), mute ? 1 : 0, phase180 ? 1 : 0]),
+
+  delayMultiGet: (a, outCount) => buildFrame(a, CMD.DELAY_MULTI_GET, [GROUP_OUT, outCount]),
+  delaySet: (a, ch, { ms, bypass = false }) =>
+    buildFrame(a, CMD.DELAY_SET, [GROUP_OUT, ch, ...u16(Math.round(ms * 100)), bypass ? 1 : 0]),
+
+  eqMultiGet: (a, ch, bands) => buildFrame(a, CMD.EQ_MULTI_GET, [GROUP_OUT, ch, bands, 0]),
+  eqSet: (a, ch, band, { fc, gainDb, q, type = 0, bypass = false }) =>
+    buildFrame(a, CMD.EQ_SET, [
+      GROUP_OUT, ch, band, 0, ...u16(fc), ...db100(gainDb), ...u16(Math.round(q * 100)),
+      type, bypass ? 1 : 0,
+    ]),
+  eqReset: (a, ch) => buildFrame(a, CMD.EQ_RESET, [GROUP_OUT, ch]),
+
+  hpfMultiGet: (a, outCount) => buildFrame(a, CMD.HPF_MULTI_GET, [GROUP_OUT, outCount]),
+  lpfMultiGet: (a, outCount) => buildFrame(a, CMD.LPF_MULTI_GET, [GROUP_OUT, outCount]),
+  hpfSet: (a, ch, { fc, type, bypass = false }) =>
+    buildFrame(a, CMD.HPF_SET, [GROUP_OUT, ch, ...u16(fc), type, bypass ? 1 : 0]),
+  lpfSet: (a, ch, { fc, type, bypass = false }) =>
+    buildFrame(a, CMD.LPF_SET, [GROUP_OUT, ch, ...u16(fc), type, bypass ? 1 : 0]),
+
+  outModeMultiGet: (a, outCount) => buildFrame(a, CMD.OUTMODE_MULTI_GET, [outCount]),
+  outModeSet: (a, ch, { site, side, spk }) => buildFrame(a, CMD.OUTMODE_SET, [ch, site, side, spk]),
+
+  boosterMultiGet: (a) => buildFrame(a, CMD.BOOSTER_MULTI_GET),
+  boosterSet: (a, idx, db) => buildFrame(a, CMD.BOOSTER_SET, [idx, ...s16(Math.round(db))]),
+
+  inSrcGet: (a) => buildFrame(a, CMD.INSRC_GET),
+  inSrcSet: (a, main, mix) => buildFrame(a, CMD.INSRC_SET, [main, mix]),
+  srcAttenGet: (a) => buildFrame(a, CMD.SRC_ATTEN_GET),
+  srcAttenSet: (a, v) => buildFrame(a, CMD.SRC_ATTEN_SET, [v]),
+
+  mixMultiGet: (a) => buildFrame(a, CMD.MIX_MULTI_GET),
+  mixSet: (a, ch, gains) => buildFrame(a, CMD.MIX_SET, [ch, gains.length, ...gains]),
+
+  noiseGateGet: (a) => buildFrame(a, CMD.NOISEGATE_GET),
+  noiseGateSet: (a, { thd, bypass = false }) =>
+    buildFrame(a, CMD.NOISEGATE_SET, [...s16(thd), bypass ? 1 : 0]),
+
+  remoteDelayGet: (a) => buildFrame(a, CMD.REMOUT_GET),
+  remoteDelaySet: (a, { on, off }) => buildFrame(a, CMD.REMOUT_SET, [...u16(on), ...u16(off)]),
+};
+
+// ---------------------------------------------------------------------------
+// Decodificadores de respuesta (reciben el payload, índices relativos al payload)
+// ---------------------------------------------------------------------------
+const latin = (bytes) => new TextDecoder().decode(bytes).replace(/\0/g, '').trim();
+
+const decode = {
+  [CMD.DEV_INFO_GET]: (p) => ({
+    proId: readU16(p, 0), addr: p[2],
+    firmware: `${p[3]}.${p[4]}.${p[5]}`, date: `20${p[6]}-${p[7]}-${p[8]}`,
+  }),
+  [CMD.PASSWORD_GET]: (p) => ({ password: latin(p.slice(0, 8)) }),
+  [CMD.PRESET_INFO_GET]: (p) => ({ startUp: p[0], current: p[1], validMask: readU16(p, 2) }),
+  [CMD.PRESET_NAME_GET]: (p) => ({ index: p[0], name: latin(p.slice(1, 21)) }),
+  [CMD.PRESET_NAME_MULTI_GET]: (p) => {
+    const out = []; let i = 1;
+    for (let n = 0; n < p[0]; n++, i += 21) out.push({ index: p[i], name: latin(p.slice(i + 1, i + 21)) });
+    return { presets: out };
+  },
+  [CMD.MASTERVOL_GET]: (p) => ({ gainDb: readS16(p, 0) / 100, mute: !!p[2], phase: p[3] }),
+  [CMD.GAIN_GET]: (p) => ({ ch: p[1], gainDb: readS16(p, 2) / 100, mute: !!p[4], phase180: !!p[5] }),
+  [CMD.GAIN_MULTI_GET]: (p) => ({
+    channels: Array.from({ length: p[1] }, (_, n) => {
+      const i = 2 + n * 4;
+      return { ch: n, gainDb: readS16(p, i) / 100, mute: !!p[i + 2], phase180: !!p[i + 3] };
+    }),
+  }),
+  [CMD.DELAY_GET]: (p) => ({ ch: p[1], ms: readU16(p, 2) / 100, bypass: !!p[4] }),
+  [CMD.DELAY_MULTI_GET]: (p) => ({
+    channels: Array.from({ length: p[1] }, (_, n) => {
+      const i = 2 + n * 3;
+      return { ch: n, ms: readU16(p, i) / 100, bypass: !!p[i + 2] };
+    }),
+  }),
+  [CMD.DELAY_MODE_GET]: (p) => ({ x: readS16(p, 2), y: readS16(p, 4), mode: p[6] }),
+  [CMD.EQ_GET]: (p) => ({ ch: p[1], band: p[2], ...eqBand(p, 4) }),
+  [CMD.EQ_MULTI_GET]: (p) => ({
+    ch: p[1],
+    bands: Array.from({ length: p[2] }, (_, n) => ({ band: n, ...eqBand(p, 4 + n * 8) })),
+  }),
+  // Nota: la app original decodifica mal HPF_GET individual (lee fc desde p[1]).
+  // Aquí usamos la estructura coherente con LPF_GET.
+  [CMD.HPF_GET]: (p) => ({ ch: p[1], ...xover(p, 2) }),
+  [CMD.LPF_GET]: (p) => ({ ch: p[1], ...xover(p, 2) }),
+  [CMD.HPF_MULTI_GET]: (p) => ({ channels: Array.from({ length: p[1] }, (_, n) => ({ ch: n, ...xover(p, 2 + n * 4) })) }),
+  [CMD.LPF_MULTI_GET]: (p) => ({ channels: Array.from({ length: p[1] }, (_, n) => ({ ch: n, ...xover(p, 2 + n * 4) })) }),
+  [CMD.OUTMODE_GET]: (p) => ({ ch: p[0], site: p[1], side: p[2], spk: p[3] }),
+  [CMD.OUTMODE_MULTI_GET]: (p) => ({
+    channels: Array.from({ length: p[0] }, (_, n) => {
+      const i = 1 + n * 3;
+      return { ch: n, site: p[i], side: p[i + 1], spk: p[i + 2] };
+    }),
+  }),
+  [CMD.BOOSTER_GET]: (p) => ({ index: p[0], db: readS16(p, 1) }),
+  [CMD.BOOSTER_MULTI_GET]: (p) => ({ bands: Array.from({ length: p[0] }, (_, n) => ({ index: n, db: readS16(p, 1 + n * 2) })) }),
+  [CMD.INSRC_GET]: (p) => ({ main: p[0], mix: p[1] }),
+  [CMD.SRC_ATTEN_GET]: (p) => ({ value: p[0] }),
+  [CMD.MIX_GET]: (p) => ({ ch: p[0], gains: Array.from(p.slice(2, 2 + p[1])) }),
+  [CMD.MIX_MULTI_GET]: (p) => {
+    const outs = []; let i = 1;
+    for (let o = 0; o < p[0]; o++) { const n = p[i++]; outs.push({ ch: o, gains: Array.from(p.slice(i, i + n)) }); i += n; }
+    return { outputs: outs };
+  },
+  [CMD.NOISEGATE_GET]: (p) => ({ thd: readS16(p, 0), bypass: !!p[2] }),
+  [CMD.REMOUT_GET]: (p) => ({ on: readU16(p, 0), off: readU16(p, 2) }),
+};
+
+function eqBand(p, i) {
+  return { fc: readU16(p, i), gainDb: readS16(p, i + 2) / 100, q: readU16(p, i + 4) / 100, type: p[i + 6], bypass: !!p[i + 7] };
+}
+function xover(p, i) {
+  return { fc: readU16(p, i), type: p[i + 2], typeName: XOVER_TYPES[p[i + 2]], bypass: !!p[i + 3] };
+}
+
+const toHex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join(' ');
+
+// Herramienta de diagnóstico BLE para el DSP LD8A10P.
+// Se empaqueta en un único HTML con build.mjs (las líneas import/export se eliminan).
+
+
+const $ = (id) => document.getElementById(id);
+const uuid16 = (n) => `0000${n.toString(16).padStart(4, '0')}-0000-1000-8000-00805f9b34fb`;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const CMD_NAME = Object.fromEntries(Object.entries(CMD).map(([k, v]) => [v, k]));
+const cmdLabel = (c) => `${CMD_NAME[c] || 'DESCONOCIDO'} (0x${c.toString(16).padStart(4, '0')})`;
+
+const S = {
+  device: null, server: null, wChar: null, nChar: null,
+  writeMode: 'auto', proId: null, model: null, info: null,
+  outputs: 8, bands: 31, state: {}, pending: null,
+  queue: Promise.resolve(), busy: 0, keepAlive: null, log: [], gatt: [],
+};
+
+// ---------------------------------------------------------------------------
+// Registro
+// ---------------------------------------------------------------------------
+function log(kind, text, hex) {
+  const t = new Date();
+  const ts = t.toLocaleTimeString('es', { hour12: false }) + '.' + String(t.getMilliseconds()).padStart(3, '0');
+  const entry = { ts, kind, text, hex };
+  S.log.push(entry);
+  const row = document.createElement('div');
+  row.className = `log-row k-${kind}`;
+  row.innerHTML = `<span class="ts">${ts}</span><span class="kind">${kind}</span><span class="txt"></span>`;
+  row.querySelector('.txt').textContent = text + (hex ? `\n${hex}` : '');
+  const box = $('log');
+  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+  box.appendChild(row);
+  while (box.childElementCount > 600) box.firstChild.remove();
+  if (atBottom) box.scrollTop = box.scrollHeight;
+}
+
+function exportText() {
+  const lines = [
+    'Diagnóstico DSP LD8A10P',
+    `Fecha: ${new Date().toISOString()}`,
+    `Navegador: ${navigator.userAgent}`,
+    `Dispositivo BLE: ${S.device ? S.device.name || '(sin nombre)' : '-'}`,
+    `ProId: ${S.proId != null ? '0x' + S.proId.toString(16) : '-'}  Modelo: ${S.model ? S.model.name : 'desconocido'}`,
+    `Salidas/bandas usadas: ${S.outputs}/${S.bands}`,
+    '', '== GATT ==', ...S.gatt,
+    '', '== Estado decodificado ==', JSON.stringify(S.state, null, 1),
+    '', '== Registro ==',
+    ...S.log.map((e) => `${e.ts} ${e.kind.padEnd(5)} ${e.text}${e.hex ? '  | ' + e.hex : ''}`),
+  ];
+  return lines.join('\n');
+}
+
+// ---------------------------------------------------------------------------
+// Bluetooth
+// ---------------------------------------------------------------------------
+async function connect() {
+  if (!navigator.bluetooth) {
+    showNoBluetooth();
+    return;
+  }
+  const all = $('opt-all').checked;
+  const opts = all
+    ? { acceptAllDevices: true, optionalServices: [uuid16(BLE.SERVICE)] }
+    : { filters: [{ services: [uuid16(BLE.SERVICE)] }], optionalServices: [uuid16(BLE.SERVICE)] };
+  let device;
+  try {
+    device = await navigator.bluetooth.requestDevice(opts);
+  } catch (e) {
+    log('ERR', `No se eligió dispositivo: ${e.message}`);
+    if (!all) log('INFO', 'Si tu DSP no aparece en la lista, marca "Mostrar todos los dispositivos" y vuelve a intentarlo.');
+    return;
+  }
+  S.device = device;
+  device.addEventListener('gattserverdisconnected', onDisconnected);
+  setStatus('connecting', `Conectando a ${device.name || 'dispositivo'}…`);
+  log('INFO', `Conectando a "${device.name || '(sin nombre)'}" id=${device.id}`);
+  try {
+    S.server = await device.gatt.connect();
+    const svc = await S.server.getPrimaryService(uuid16(BLE.SERVICE));
+    const chars = await svc.getCharacteristics();
+    S.gatt = chars.map((c) => {
+      const p = c.properties;
+      const props = ['read', 'write', 'writeWithoutResponse', 'notify', 'indicate'].filter((k) => p[k]).join(', ');
+      return `${c.uuid}  [${props}]`;
+    });
+    S.gatt.forEach((l) => log('INFO', `Característica ${l}`));
+    S.wChar = await svc.getCharacteristic(uuid16(BLE.CHAR_WRITE));
+    S.nChar = await svc.getCharacteristic(uuid16(BLE.CHAR_NOTIFY));
+    const asm = new FrameAssembler(onFrame, (e, f) => log('ERR', `Trama descartada: ${e.message}`, toHex(f)));
+    S.assembler = asm;
+    S.nChar.addEventListener('characteristicvaluechanged', (ev) => {
+      const v = new Uint8Array(ev.target.value.buffer.slice(ev.target.value.byteOffset, ev.target.value.byteOffset + ev.target.value.byteLength));
+      if ($('opt-raw').checked) log('RAW', `notificación ${v.length} bytes`, toHex(v));
+      asm.push(v);
+    });
+    await S.nChar.startNotifications();
+    log('OK', 'Conectado y notificaciones activadas.');
+    setStatus('connected', `Conectado: ${device.name || 'dispositivo'}`);
+    updateButtons();
+    await identify();
+  } catch (e) {
+    log('ERR', `Error al conectar: ${e.message}`);
+    if (/service/i.test(e.message)) {
+      log('INFO', 'El dispositivo no tiene el servicio 0xAE30. ¿Seguro que es el DSP?');
+    }
+    disconnect();
+  }
+}
+
+function disconnect() {
+  stopKeepAlive();
+  if (S.device && S.device.gatt.connected) S.device.gatt.disconnect();
+  else onDisconnected();
+}
+
+function onDisconnected() {
+  stopKeepAlive();
+  if (S.pending) { S.pending.reject(new Error('Desconectado')); S.pending = null; }
+  S.wChar = S.nChar = S.server = null;
+  setStatus('idle', 'Desconectado');
+  log('INFO', 'Desconectado.');
+  updateButtons();
+}
+
+async function writeFrame(frame) {
+  const props = S.wChar.properties;
+  let mode = S.writeMode;
+  if (mode === 'auto') mode = props.writeWithoutResponse ? 'without' : 'with';
+  for (const part of chunk(frame, BLE.CHUNK)) {
+    if (mode === 'without') {
+      if (S.wChar.writeValueWithoutResponse) await S.wChar.writeValueWithoutResponse(part);
+      else await S.wChar.writeValue(part);
+      await sleep(8);
+    } else {
+      if (S.wChar.writeValueWithResponse) await S.wChar.writeValueWithResponse(part);
+      else await S.wChar.writeValue(part);
+    }
+  }
+}
+
+function onFrame(f) {
+  const name = cmdLabel(f.cmd);
+  let decoded = null;
+  if (decode[f.cmd]) {
+    try { decoded = decode[f.cmd](f.payload); } catch (e) { log('ERR', `No se pudo decodificar ${name}: ${e.message}`); }
+  }
+  log('RX', `${name} addr=0x${f.addr.toString(16)} len=${f.payload.length}${decoded ? '\n' + JSON.stringify(decoded) : ''}`, toHex(f.raw));
+  if (decoded) applyState(f.cmd, decoded);
+  if (S.pending) {
+    const p = S.pending; S.pending = null;
+    p.resolve({ ...f, decoded });
+  } else {
+    log('INFO', 'Trama recibida sin petición pendiente (el DSP la envió por su cuenta).');
+  }
+}
+
+// Envía una trama y espera una respuesta (como la app original: 3 intentos).
+function transact(frame, label) {
+  const run = async () => {
+    if (!S.wChar) throw new Error('No conectado');
+    const c = frame[4] | (frame[5] << 8);
+    const timeout = (c & 0xff) === 0x02 || c === CMD.PRESET_LOAD || c === CMD.EQ_BYPASS_SET ? 3000 : 2000;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      log('TX', `${label || cmdLabel(c)}${attempt > 1 ? `  (reintento ${attempt - 1})` : ''}`, toHex(frame));
+      const wait = new Promise((resolve, reject) => {
+        S.pending = { resolve, reject };
+        setTimeout(() => { if (S.pending && S.pending.resolve === resolve) { S.pending = null; resolve(null); } }, timeout);
+      });
+      try { await writeFrame(frame); } catch (e) { S.pending = null; throw new Error(`Fallo al escribir: ${e.message}`); }
+      const r = await wait;
+      if (r) {
+        if (r.cmd !== c && r.cmd !== CMD.ACK) log('WARN', `Se esperaba ${cmdLabel(c)} y llegó ${cmdLabel(r.cmd)}`);
+        return r;
+      }
+      log('WARN', `Sin respuesta en ${timeout} ms`);
+    }
+    return null;
+  };
+  S.busy++; updateButtons();
+  const p = S.queue.then(run, run);
+  S.queue = p.catch(() => {});
+  return p.finally(() => { S.busy--; updateButtons(); });
+}
+
+// ---------------------------------------------------------------------------
+// Flujos
+// ---------------------------------------------------------------------------
+async function identify() {
+  const r = await transact(cmd.devInfoGet(), 'DEV_INFO_GET (difusión)');
+  if (!r || r.cmd !== CMD.DEV_INFO_GET) {
+    log('ERR', 'El DSP no respondió a la petición de información. Prueba "Modo de escritura" distinto o reconecta.');
+    renderAll();
+    return;
+  }
+  S.info = r.decoded;
+  S.proId = r.decoded.proId;
+  S.model = MODELS[S.proId] || null;
+  if (S.model) {
+    S.outputs = S.model.outputs; S.bands = S.model.eqBands;
+    log('OK', `Modelo reconocido: ${S.model.name} (ProId 0x${S.proId.toString(16)}), ${S.outputs} salidas, ${S.bands} bandas EQ.`);
+  } else {
+    log('WARN', `ProId 0x${S.proId.toString(16)} no está en la tabla de la app. Ajusta salidas/bandas a mano antes de "Leer todo".`);
+  }
+  $('cfg-out').value = S.outputs; $('cfg-bands').value = S.bands;
+  renderAll();
+}
+
+async function readAll() {
+  if (S.proId == null) { await identify(); if (S.proId == null) return; }
+  S.outputs = clampInt($('cfg-out').value, 1, 32, 8);
+  S.bands = clampInt($('cfg-bands').value, 1, 31, 31);
+  const a = S.proId;
+  const steps = [
+    ['PRESET_INFO_GET', cmd.presetInfoGet(a)],
+    ['PRESET_NAME_MULTI_GET', cmd.presetNamesGet(a)],
+    ['PASSWORD_GET', cmd.passwordGet(a)],
+    ['BOOSTER_MULTI_GET', cmd.boosterMultiGet(a)],
+    ['DELAY_MULTI_GET', cmd.delayMultiGet(a, S.outputs)],
+    ['DELAY_MODE_GET', buildFrame(a, CMD.DELAY_MODE_GET, [0, 0])],
+    ['SRC_ATTEN_GET', cmd.srcAttenGet(a)],
+    ...Array.from({ length: S.outputs }, (_, ch) => [`EQ_MULTI_GET salida ${ch + 1}`, cmd.eqMultiGet(a, ch, S.bands)]),
+    ['GAIN_MULTI_GET', cmd.gainMultiGet(a, S.outputs)],
+    ['HPF_MULTI_GET', cmd.hpfMultiGet(a, S.outputs)],
+    ['LPF_MULTI_GET', cmd.lpfMultiGet(a, S.outputs)],
+    ['INSRC_GET', cmd.inSrcGet(a)],
+    ['MASTERVOL_GET', cmd.masterVolGet(a)],
+    ['MIX_MULTI_GET', cmd.mixMultiGet(a)],
+    ['NOISEGATE_GET', cmd.noiseGateGet(a)],
+    ['OUTMODE_MULTI_GET', cmd.outModeMultiGet(a, S.outputs)],
+    ['REMOUT_GET', cmd.remoteDelayGet(a)],
+  ];
+  let ok = 0, fail = 0;
+  const prog = $('progress');
+  prog.hidden = false; prog.max = steps.length; prog.value = 0;
+  for (const [label, frame] of steps) {
+    if (!S.wChar) break;
+    try {
+      const r = await transact(frame, label);
+      r ? ok++ : fail++;
+    } catch (e) { fail++; log('ERR', `${label}: ${e.message}`); }
+    prog.value++;
+  }
+  prog.hidden = true;
+  log(fail ? 'WARN' : 'OK', `Lectura completa: ${ok} respuestas, ${fail} sin respuesta.`);
+  renderAll();
+}
+
+function startKeepAlive() {
+  stopKeepAlive();
+  S.keepAlive = setInterval(() => {
+    if (S.wChar && S.busy === 0 && S.proId != null) transact(cmd.linkStatus(S.proId), 'LINK_STATUS_GET (keep-alive)').catch(() => {});
+  }, 6000);
+}
+function stopKeepAlive() { clearInterval(S.keepAlive); S.keepAlive = null; }
+
+async function sendRaw() {
+  const c = parseInt($('raw-cmd').value.replace(/^0x/i, ''), 16);
+  if (!(c >= 0 && c <= 0xffff)) { log('ERR', 'Código de comando inválido (usa hexadecimal, p. ej. 1001).'); return; }
+  const hex = $('raw-payload').value.replace(/0x/gi, '').replace(/[^0-9a-f]/gi, '');
+  if (hex.length % 2) { log('ERR', 'El payload debe tener un número par de dígitos hexadecimales.'); return; }
+  const payload = hex.match(/../g)?.map((h) => parseInt(h, 16)) || [];
+  const isSet = ((c >> 8) & 1) === 1 || c === CMD.DEV_RESET || c === CMD.PASSWORD_SET || (c >= 0x0102 && c <= 0x0108 && c !== 0x0103 && c !== 0x0104);
+  if (isSet && !confirm(`El comando ${cmdLabel(c)} MODIFICA la configuración del DSP. ¿Enviarlo?`)) return;
+  const addr = $('raw-broadcast').checked ? BROADCAST_ADDR : (S.proId ?? BROADCAST_ADDR);
+  try { await transact(buildFrame(addr, c, payload), `Manual ${cmdLabel(c)}`); } catch (e) { log('ERR', e.message); }
+  renderAll();
+}
+
+// ---------------------------------------------------------------------------
+// Estado y presentación
+// ---------------------------------------------------------------------------
+function applyState(c, d) {
+  const st = S.state;
+  switch (c) {
+    case CMD.DEV_INFO_GET: st.info = d; break;
+    case CMD.PASSWORD_GET: st.password = d.password; break;
+    case CMD.PRESET_INFO_GET: st.presetInfo = d; break;
+    case CMD.PRESET_NAME_MULTI_GET: st.presets = d.presets; break;
+    case CMD.MASTERVOL_GET: st.master = d; break;
+    case CMD.GAIN_MULTI_GET: st.gains = d.channels; break;
+    case CMD.DELAY_MULTI_GET: st.delays = d.channels; break;
+    case CMD.DELAY_MODE_GET: st.delayMode = d; break;
+    case CMD.EQ_MULTI_GET: (st.eq ||= {})[d.ch] = d.bands; break;
+    case CMD.HPF_MULTI_GET: st.hpf = d.channels; break;
+    case CMD.LPF_MULTI_GET: st.lpf = d.channels; break;
+    case CMD.OUTMODE_MULTI_GET: st.outModes = d.channels; break;
+    case CMD.BOOSTER_MULTI_GET: st.booster = d.bands; break;
+    case CMD.INSRC_GET: st.inSrc = d; break;
+    case CMD.SRC_ATTEN_GET: st.srcAtten = d.value; break;
+    case CMD.MIX_MULTI_GET: st.mix = d.outputs; break;
+    case CMD.NOISEGATE_GET: st.noiseGate = d; break;
+    case CMD.REMOUT_GET: st.remote = d; break;
+    default: break;
+  }
+}
+
+const SITE = ['Delantero', 'Trasero', 'Central', 'Subwoofer'];
+const SIDE = ['—', 'Izq.', 'Der.', 'Centro'];
+const SPK = { 0: '—', 1: 'Graves', 2: 'Medios', 3: 'Medio-graves', 4: 'Agudos', 6: 'Medio-agudos', 7: 'Completo', 8: 'Subwoofer' };
+const esc = (s) => String(s).replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
+const fmtDb = (v) => `${v > 0 ? '+' : ''}${v.toFixed(2).replace(/\.?0+$/, '')} dB`;
+const fmtHz = (v) => (v >= 1000 ? `${(v / 1000).toFixed(v % 1000 ? 2 : 0).replace(/\.?0+$/, '')} kHz` : `${v} Hz`);
+
+function table(head, rows) {
+  return `<div class="tbl-wrap"><table><thead><tr>${head.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${
+    rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+}
+function card(title, body, note) {
+  return `<section class="card"><h3>${title}</h3>${note ? `<p class="note">${note}</p>` : ''}${body}</section>`;
+}
+
+function renderAll() {
+  const st = S.state, out = [];
+  // Identificación
+  const idRows = [];
+  if (S.info) {
+    idRows.push(['ProId', `0x${S.info.proId.toString(16).toUpperCase()} (${S.info.proId})`]);
+    idRows.push(['Modelo', S.model ? `<b>${esc(S.model.name)}</b>` : '<span class="bad">No está en la tabla de la app</span>']);
+    idRows.push(['Firmware', esc(S.info.firmware)], ['Fecha firmware', esc(S.info.date)], ['Dirección', S.info.addr]);
+  }
+  if (S.wChar) {
+    const p = S.wChar.properties;
+    idRows.push(['Escritura (AE01)', [p.write && 'con respuesta', p.writeWithoutResponse && 'sin respuesta'].filter(Boolean).join(' y ') || '?']);
+  }
+  if (st.password !== undefined) idRows.push(['Contraseña', st.password ? `Sí: <code>${esc(st.password)}</code>` : 'No tiene']);
+  $('summary').innerHTML = idRows.length
+    ? table(['Dato', 'Valor'], idRows)
+    : '<p class="muted">Conecta el DSP para ver su identificación.</p>';
+
+  if (st.master) {
+    const rows = [['Volumen maestro', `${fmtDb(st.master.gainDb)}${st.master.mute ? ' <span class="bad">(silenciado)</span>' : ''}`]];
+    if (st.inSrc) rows.push(['Fuente principal', esc(INPUT_SOURCES[st.inSrc.main] ?? st.inSrc.main)], ['Fuente de mezcla', esc(INPUT_SOURCES[st.inSrc.mix] ?? st.inSrc.mix)]);
+    if (st.srcAtten !== undefined) rows.push(['Atenuación fuente principal', st.srcAtten]);
+    if (st.noiseGate) rows.push(['Puerta de ruido', `${st.noiseGate.thd} ${st.noiseGate.bypass ? '(desactivada)' : '(activa)'}`]);
+    if (st.remote) rows.push(['Remote on/off', `${st.remote.on} / ${st.remote.off}`]);
+    if (st.booster) rows.push(['Booster', st.booster.map((b) => `#${b.index}: ${fmtDb(b.db)}`).join(' · ')]);
+    out.push(card('General', table(['Parámetro', 'Valor'], rows)));
+  }
+  if (st.presetInfo || st.presets) {
+    const pi = st.presetInfo;
+    const rows = (st.presets || []).map((p) => [p.index + 1, esc(p.name || '—'),
+      pi && p.index === pi.current ? '● actual' : '', pi && p.index === pi.startUp ? 'arranque' : '']);
+    out.push(card('Presets', table(['#', 'Nombre', '', ''], rows),
+      pi ? `Actual: ${pi.current + 1} · Arranque: ${pi.startUp + 1} · Máscara ocupados: 0x${pi.validMask.toString(16)}` : ''));
+  }
+  if (st.gains || st.hpf || st.lpf || st.delays || st.outModes) {
+    const n = Math.max(...[st.gains, st.hpf, st.lpf, st.delays, st.outModes].map((a) => (a ? a.length : 0)));
+    const xo = (f) => (f ? (f.bypass ? '<span class="muted">OFF</span>' : `${fmtHz(f.fc)}<br><small>${esc(XOVER_TYPES[f.type] ?? 'tipo ' + f.type)}</small>`) : '');
+    const rows = Array.from({ length: n }, (_, i) => {
+      const g = st.gains?.[i], om = st.outModes?.[i], d = st.delays?.[i];
+      return [
+        `<b>${i + 1}</b>`,
+        om ? `${SITE[om.site] ?? om.site} ${SIDE[om.side] ?? om.side}<br><small>${SPK[om.spk] ?? 'spk ' + om.spk}</small>` : '',
+        g ? `${fmtDb(g.gainDb)}${g.mute ? ' <span class="bad">mute</span>' : ''}${g.phase180 ? ' 180°' : ''}` : '',
+        xo(st.hpf?.[i]), xo(st.lpf?.[i]),
+        d ? (d.bypass ? '<span class="muted">OFF</span>' : `${d.ms} ms`) : '',
+      ];
+    });
+    out.push(card('Salidas', table(['Salida', 'Modo', 'Ganancia', 'Paso alto', 'Paso bajo', 'Retardo'], rows)));
+  }
+  if (st.eq && Object.keys(st.eq).length) {
+    const blocks = Object.entries(st.eq).map(([ch, bands]) => {
+      const active = bands.filter((b) => !b.bypass && b.gainDb !== 0);
+      const rows = bands.map((b) => [b.band + 1, fmtHz(b.fc), fmtDb(b.gainDb), b.q, b.type, b.bypass ? 'sí' : '']);
+      return `<details><summary>Salida ${+ch + 1} — ${active.length ? `${active.length} banda${active.length === 1 ? "" : "s"} modificada${active.length === 1 ? "" : "s"}` : 'plana'}</summary>${
+        table(['Banda', 'Frecuencia', 'Ganancia', 'Q', 'Tipo', 'Bypass'], rows)}</details>`;
+    });
+    out.push(card('Ecualizador', blocks.join('')));
+  }
+  if (st.mix) {
+    const names = S.model?.inputNames || [];
+    const maxIn = Math.max(...st.mix.map((o) => o.gains.length));
+    const head = ['Salida', ...Array.from({ length: maxIn }, (_, i) => esc(names[i] || `In${i}`))];
+    const rows = st.mix.map((o) => [`<b>${o.ch + 1}</b>`, ...o.gains.map((v) => (v ? `<b>${v}</b>` : '<span class="muted">0</span>'))]);
+    out.push(card('Mezclador', table(head, rows), 'Valores en bruto (probablemente %).'));
+  }
+  $('state').innerHTML = out.join('') || '<p class="muted">Pulsa "Leer todo" para ver la configuración del DSP.</p>';
+}
+
+// ---------------------------------------------------------------------------
+// UI
+// ---------------------------------------------------------------------------
+function setStatus(kind, text) {
+  const el = $('status');
+  el.dataset.kind = kind;
+  el.querySelector('span').textContent = text;
+}
+function updateButtons() {
+  const on = !!S.wChar;
+  $('btn-connect').hidden = on;
+  $('btn-disconnect').hidden = !on;
+  for (const id of ['btn-read', 'btn-identify', 'btn-raw', 'opt-keepalive']) $(id).disabled = !on || (id !== 'opt-keepalive' && id !== 'btn-raw' && S.busy > 0);
+}
+function clampInt(v, lo, hi, def) {
+  const n = parseInt(v, 10);
+  return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : def;
+}
+function showExport() {
+  const ta = $('export');
+  ta.hidden = false;
+  ta.value = exportText();
+  ta.focus();
+  ta.select();
+}
+function showNoBluetooth() {
+  $('nobt').hidden = false;
+  log('ERR', 'Este navegador no permite Web Bluetooth aquí. Usa Chrome o Edge en Windows/Mac/Android (ver aviso arriba).');
+}
+
+function init() {
+  $('btn-connect').addEventListener('click', connect);
+  $('btn-disconnect').addEventListener('click', disconnect);
+  $('btn-identify').addEventListener('click', () => identify().catch((e) => log('ERR', e.message)));
+  $('btn-read').addEventListener('click', () => readAll().catch((e) => log('ERR', e.message)));
+  $('btn-raw').addEventListener('click', sendRaw);
+  $('opt-keepalive').addEventListener('change', (e) => (e.target.checked ? startKeepAlive() : stopKeepAlive()));
+  $('opt-write').addEventListener('change', (e) => { S.writeMode = e.target.value; log('INFO', `Modo de escritura: ${e.target.value}`); });
+  $('btn-clear').addEventListener('click', () => { $('log').innerHTML = ''; S.log = []; });
+  $('btn-copy').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(exportText()); log('OK', 'Registro copiado al portapapeles.'); }
+    catch { showExport(); log('INFO', 'No se pudo copiar automáticamente: el registro aparece en un cuadro de texto bajo el registro para copiarlo a mano.'); }
+  });
+  $('btn-show').addEventListener('click', showExport);
+  $('btn-download').addEventListener('click', () => {
+    const blob = new Blob([exportText()], { type: 'text/plain;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `dsp-diagnostico-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}.txt`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  });
+  if (!navigator.bluetooth) $('nobt').hidden = false;
+  updateButtons();
+  renderAll();
+  log('INFO', 'Listo. Enciende el DSP, acércate y pulsa "Conectar". Cierra la app del móvil si está conectada al DSP.');
+}
+
+init();
+
+</script>
+</body>
+</html>

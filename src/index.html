@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Diagnóstico DSP</title>
+<style>
+:root {
+  --bg: #f5f6f8; --panel: #ffffff; --text: #1c1f24; --muted: #6b7280; --border: #dde1e6;
+  --accent: #2563eb; --accent-text: #ffffff; --ok: #15803d; --warn: #b45309; --bad: #b91c1c;
+  --code-bg: #f0f2f5; --log-bg: #0f1419; --log-text: #d6dde6;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #111418; --panel: #1a1e24; --text: #e6e9ee; --muted: #9aa3ae; --border: #2c323b;
+    --accent: #4f8cff; --accent-text: #0b0e12; --ok: #4ade80; --warn: #fbbf24; --bad: #f87171;
+    --code-bg: #232831; --log-bg: #0b0e12; --log-text: #cfd6df;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+header { padding: 16px; border-bottom: 1px solid var(--border); background: var(--panel); }
+header h1 { margin: 0; font-size: 20px; }
+header p { margin: 4px 0 0; color: var(--muted); font-size: 14px; }
+main { max-width: 1280px; margin: 0 auto; padding: 16px; display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+@media (max-width: 900px) { main { grid-template-columns: minmax(0, 1fr); } }
+.col { display: grid; gap: 16px; align-content: start; min-width: 0; }
+.card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 14px; min-width: 0; }
+.card h2, .card h3 { margin: 0 0 10px; font-size: 16px; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+button { font: inherit; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--border); background: var(--panel); color: var(--text); cursor: pointer; }
+button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); font-weight: 600; }
+button:disabled { opacity: .5; cursor: not-allowed; }
+button[hidden] { display: none; }
+label { display: inline-flex; gap: 6px; align-items: center; font-size: 14px; }
+input[type=number], input[type=text], select { font: inherit; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); }
+input[type=number] { width: 70px; }
+#status { display: inline-flex; gap: 8px; align-items: center; font-weight: 600; }
+#status::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--muted); }
+#status[data-kind=connecting]::before { background: var(--warn); }
+#status[data-kind=connected]::before { background: var(--ok); }
+.note, .muted { color: var(--muted); font-size: 13px; }
+.bad { color: var(--bad); font-weight: 600; }
+code { background: var(--code-bg); padding: 1px 5px; border-radius: 4px; }
+.alert { background: var(--panel); border: 1px solid var(--bad); border-left-width: 5px; border-radius: 10px; padding: 12px 14px; grid-column: 1 / -1; }
+.alert[hidden] { display: none; }
+.tbl-wrap { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--border); vertical-align: top; white-space: nowrap; }
+th { color: var(--muted); font-weight: 600; }
+details { border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; margin-bottom: 6px; }
+summary { cursor: pointer; font-weight: 600; }
+progress { width: 100%; }
+progress[hidden] { display: none; }
+#log { background: var(--log-bg); color: var(--log-text); font: 12px/1.4 ui-monospace, Consolas, monospace; border-radius: 8px; padding: 8px; height: 460px; overflow: auto; }
+.log-row { display: grid; grid-template-columns: 92px 44px minmax(0, 1fr); gap: 6px; padding: 2px 0; border-bottom: 1px solid #ffffff10; }
+.log-row .txt { white-space: pre-wrap; word-break: break-all; }
+.log-row .ts { opacity: .6; }
+.k-TX .kind { color: #60a5fa; } .k-RX .kind { color: #4ade80; } .k-ERR .kind, .k-ERR .txt { color: #f87171; }
+.k-WARN .kind { color: #fbbf24; } .k-OK .kind { color: #4ade80; } .k-RAW .kind { color: #a78bfa; } .k-INFO .kind { color: #94a3b8; }
+.grid2 { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Diagnóstico DSP LD8A10P</h1>
+  <p>Herramienta de solo lectura vía Bluetooth. No cambia la configuración del equipo salvo que envíes un comando manual que lo haga.</p>
+</header>
+<main>
+  <div id="nobt" class="alert" hidden>
+    <b>Este navegador no permite Bluetooth en esta página.</b>
+    Usa <b>Chrome</b> o <b>Edge</b> en un PC con Bluetooth (o Chrome en Android).
+    En <b>iPhone/iPad</b> ningún navegador normal (Safari, Chrome, Edge) tiene Bluetooth web: usa la app gratuita <b>Bluefy</b> y abre esta página desde ella.
+    Si ya usas Chrome y abriste el archivo con doble clic, prueba a servirlo en local: abre una terminal en la carpeta del archivo,
+    ejecuta <code>python -m http.server 8000</code> y entra en <code>http://localhost:8000/dsp-diagnostico.html</code>.
+    En Linux puede hacer falta activar <code>chrome://flags/#enable-experimental-web-platform-features</code>.
+  </div>
+  <div class="col">
+    <section class="card">
+      <h2>Conexión</h2>
+      <div class="row" style="margin-bottom:10px">
+        <span id="status" data-kind="idle"><span>Desconectado</span></span>
+      </div>
+      <div class="row" style="margin-bottom:10px">
+        <button id="btn-connect" class="primary">Conectar</button>
+        <button id="btn-disconnect" hidden>Desconectar</button>
+        <button id="btn-identify">Identificar</button>
+        <button id="btn-read" class="primary">Leer todo</button>
+      </div>
+      <progress id="progress" hidden></progress>
+      <div class="grid2" style="margin-top:10px">
+        <label><input type="checkbox" id="opt-all"> Mostrar todos los dispositivos</label>
+        <label><input type="checkbox" id="opt-keepalive"> Keep-alive cada 6 s</label>
+        <label><input type="checkbox" id="opt-raw"> Ver paquetes BLE en bruto</label>
+        <label>Escritura
+          <select id="opt-write">
+            <option value="auto">Automática</option>
+            <option value="with">Con respuesta</option>
+            <option value="without">Sin respuesta</option>
+          </select>
+        </label>
+        <label>Salidas <input type="number" id="cfg-out" value="8" min="1" max="32"></label>
+        <label>Bandas EQ <input type="number" id="cfg-bands" value="31" min="1" max="31"></label>
+      </div>
+      <p class="note">Salidas y bandas se rellenan solas si el modelo se reconoce. Si no, ajústalas antes de "Leer todo".</p>
+    </section>
+    <section class="card">
+      <h2>Equipo</h2>
+      <div id="summary"></div>
+    </section>
+    <div id="state" class="col"></div>
+  </div>
+  <div class="col">
+    <section class="card">
+      <h2>Registro</h2>
+      <div class="row" style="margin-bottom:8px">
+        <button id="btn-copy">Copiar</button>
+        <button id="btn-download">Descargar .txt</button>
+        <button id="btn-show">Ver como texto</button>
+        <button id="btn-clear">Limpiar</button>
+      </div>
+      <div id="log" aria-live="polite"></div>
+      <textarea id="export" hidden readonly rows="10" style="width:100%;margin-top:8px;font:12px ui-monospace,monospace"></textarea>
+      <p class="note">Cuando termines, descarga el registro y compártelo: con él se completan los puntos pendientes del protocolo.</p>
+    </section>
+    <section class="card">
+      <h2>Comando manual</h2>
+      <div class="row">
+        <label>Cmd (hex) <input type="text" id="raw-cmd" value="1001" size="6"></label>
+        <label>Payload (hex) <input type="text" id="raw-payload" placeholder="p. ej. 00 08" size="18"></label>
+        <label><input type="checkbox" id="raw-broadcast"> Dirección FFFF</label>
+        <button id="btn-raw">Enviar</button>
+      </div>
+      <p class="note">Los comandos de lectura (GET) son seguros. Los que modifican el equipo (SET, reset, presets) piden confirmación.</p>
+    </section>
+  </div>
+</main>
+<script type="module">
+/*__APP__*/
+</script>
+</body>
+</html>
