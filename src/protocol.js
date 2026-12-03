@@ -174,6 +174,13 @@ export const cmd = {
       GROUP_OUT, ch, band, 0, ...u16(fc), ...db100(gainDb), ...u16(Math.round(q * 100)),
       type, bypass ? 1 : 0,
     ]),
+  // Todas las bandas de una salida en una trama: G, ch, n, 0, n × (fc, gain, q, type, bypass).
+  // Misma estructura que la respuesta de EQ_MULTI_GET (AmFunBuild.ChEqMultiSet).
+  eqMultiSet: (a, ch, bands) =>
+    buildFrame(a, CMD.EQ_MULTI_SET, [
+      GROUP_OUT, ch, bands.length, 0,
+      ...bands.flatMap((b) => [...u16(b.fc), ...db100(b.gainDb), ...u16(Math.round(b.q * 100)), b.type || 0, b.bypass ? 1 : 0]),
+    ]),
   eqReset: (a, ch) => buildFrame(a, CMD.EQ_RESET, [GROUP_OUT, ch]),
 
   hpfMultiGet: (a, outCount) => buildFrame(a, CMD.HPF_MULTI_GET, [GROUP_OUT, outCount]),

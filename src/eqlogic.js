@@ -1,0 +1,99 @@
+// Lógica del ecualizador (sin DOM): tipos de parlante, efecto "cuerda",
+// capas general + por salida y presets de usuario.
+
+// Límites de la app original: ganancia de banda ±15 dB (pasos de 0,1 dB).
+export const EQ_MIN = -15;
+export const EQ_MAX = 15;
+export const GENERAL_LIMIT = 12; // la capa general se limita a ±12 dB
+
+// Tipo de parlante de cada salida. `range` = bandas de EQ que se muestran y a las que
+// se aplica el EQ general. Son rangos orientativos de cada tipo de parlante.
+export const SPEAKER_TYPES = {
+  tweeter: { name: 'Tweeter (agudos)', range: [2000, 20000] },
+  midhigh: { name: 'Medio-agudo', range: [1000, 20000] },
+  mid: { name: 'Medio', range: [250, 8000] },
+  midbass: { name: 'Medio-grave (puerta)', range: [40, 5000] },
+  full: { name: 'Rango completo', range: [20, 20000] },
+  woofer: { name: 'Bajo (woofer)', range: [25, 1000] },
+  sub: { name: 'Subwoofer', range: [20, 250] },
+  none: { name: 'Sin usar', range: null },
+};
+// Código `spk` del DSP (OUTMODE) → tipo por defecto.
+const SPK_TO_TYPE = { 0: 'none', 1: 'woofer', 2: 'mid', 3: 'midbass', 4: 'tweeter', 6: 'midhigh', 7: 'full', 8: 'sub' };
+export const defaultSpeakerType = (spk) => SPK_TO_TYPE[spk] || 'full';
+
+export const inRange = (type, fc) => {
+  const r = SPEAKER_TYPES[type]?.range;
+  return !!r && fc >= r[0] && fc <= r[1];
+};
+
+const round1 = (v) => Math.round(v * 10) / 10;
+export const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+
+// Peso del efecto "cuerda" a `d` bandas de distancia. width = bandas a cada lado (0 = solo una).
+export function stringWeight(d, width) {
+  if (d === 0) return 1;
+  if (!width || d > width) return 0;
+  return Math.cos((d / (width + 1)) * (Math.PI / 2)) ** 2; // cae suave hasta 0
+}
+
+// Arrastre: parte de `start` (ganancias al empezar), mueve la banda `idx` a `target`
+// y tira de las vecinas. `allowed[i]` = la banda i se puede tocar.
+export function dragCurve(start, idx, target, width, lo, hi, allowed) {
+  const delta = target - start[idx];
+  return start.map((g, i) => {
+    if (allowed && !allowed[i]) return g;
+    const w = stringWeight(Math.abs(i - idx), width);
+    return w ? round1(clamp(g + delta * w, lo, hi)) : g;
+  });
+}
+
+// Ganancia final de una banda = propia de la salida + general (si la banda está en su rango).
+export function finalGain(own, general, type, fc) {
+  return round1(clamp(own + (inRange(type, fc) ? general : 0), EQ_MIN, EQ_MAX));
+}
+// Al leer del DSP solo se conoce la final: la capa propia es lo que queda al quitar la general.
+export function ownFromFinal(final, general, type, fc) {
+  return round1(final - (inRange(type, fc) ? general : 0));
+}
+
+// Curvas de partida para el EQ general (31 bandas ISO).
+const FREQS31 = [20, 25, 31, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000];
+const curve = (fn) => FREQS31.map((f) => round1(fn(Math.log10(f))));
+const bump = (x, c, w, g) => g * Math.exp(-(((x - c) / w) ** 2));
+export const STARTER_CURVES = {
+  flat: { name: 'Plano', gains: FREQS31.map(() => 0) },
+  loudness: { name: 'Loudness suave', gains: curve((x) => bump(x, 1.7, 0.35, 4) + bump(x, 4.1, 0.3, 2.5)) },
+  vocal: { name: 'Voces claras', gains: curve((x) => bump(x, 3.4, 0.25, 3) - bump(x, 2.4, 0.25, 1.5)) },
+  bass: { name: 'Más graves', gains: curve((x) => bump(x, 1.75, 0.3, 5)) },
+  soft: { name: 'Menos brillo', gains: curve((x) => -bump(x, 3.9, 0.35, 3)) },
+};
+
+// Instantánea de la configuración para los presets de usuario (sin el volumen maestro).
+export const PRESET_VERSION = 1;
+export function makeSnapshot({ name, model, proId, outputs, types, general, eq, hpf, lpf, gains }) {
+  return {
+    format: 'dsp-web-preset', version: PRESET_VERSION, name, model, proId,
+    date: new Date().toISOString(), outputs, types, general,
+    channels: Array.from({ length: outputs }, (_, ch) => ({
+      eq: (eq?.[ch] || []).map((b) => ({ fc: b.fc, gainDb: b.gainDb, q: b.q, type: b.type, bypass: b.bypass })),
+      hpf: hpf?.[ch] ? { fc: hpf[ch].fc, type: hpf[ch].type, bypass: hpf[ch].bypass } : null,
+      lpf: lpf?.[ch] ? { fc: lpf[ch].fc, type: lpf[ch].type, bypass: lpf[ch].bypass } : null,
+      gain: gains?.[ch] ? { gainDb: gains[ch].gainDb, mute: gains[ch].mute, phase180: gains[ch].phase180 } : null,
+    })),
+  };
+}
+
+// Valida un preset importado. Devuelve un mensaje de error o null.
+export function checkSnapshot(p, proId, outputs) {
+  if (!p || p.format !== 'dsp-web-preset') return 'No es un preset de esta web.';
+  if (p.version > PRESET_VERSION) return 'El preset es de una versión más nueva de la web.';
+  if (proId != null && p.proId != null && p.proId !== proId) return `El preset es de otro modelo (${p.model || p.proId}).`;
+  if (!Array.isArray(p.channels) || p.channels.length !== outputs) return `El preset tiene ${p.channels?.length} salidas y el DSP ${outputs}.`;
+  for (const c of p.channels) {
+    for (const b of c.eq || []) if (!(b.gainDb >= EQ_MIN && b.gainDb <= EQ_MAX && b.fc >= 20 && b.fc <= 20000)) return 'Valores de EQ fuera de rango.';
+    for (const f of [c.hpf, c.lpf]) if (f && !(f.fc >= 20 && f.fc <= 20000 && f.type >= 0 && f.type <= 13)) return 'Valores de filtro fuera de rango.';
+    if (c.gain && !(c.gain.gainDb >= -60 && c.gain.gainDb <= 6)) return 'Ganancia fuera de rango.';
+  }
+  return null;
+}

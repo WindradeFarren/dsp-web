@@ -5,6 +5,10 @@ import {
   BLE, BROADCAST_ADDR, CMD, XOVER_TYPES, INPUT_SOURCES,
   buildFrame, FrameAssembler, chunk, cmd, decode, toHex,
 } from './protocol.js';
+import {
+  EQ_MIN, EQ_MAX, GENERAL_LIMIT, SPEAKER_TYPES, STARTER_CURVES, defaultSpeakerType, inRange, clamp,
+  dragCurve, finalGain, ownFromFinal, makeSnapshot, checkSnapshot,
+} from './eqlogic.js';
 
 const $ = (id) => document.getElementById(id);
 const uuid16 = (n) => `0000${n.toString(16).padStart(4, '0')}-0000-1000-8000-00805f9b34fb`;
@@ -125,7 +129,7 @@ function onDisconnected() {
   setStatus('idle', 'Desconectado');
   log('INFO', 'Desconectado.');
   updateButtons();
-  renderControl();
+  renderControl(); renderEq(); renderPresets();
 }
 
 async function writeFrame(frame) {
@@ -248,7 +252,8 @@ async function readAll() {
   }
   prog.hidden = true;
   log(fail ? 'WARN' : 'OK', `Lectura completa: ${ok} respuestas, ${fail} sin respuesta.`);
-  renderAll(); renderControl();
+  initEqLayers();
+  renderAll(); renderControl(); renderEq(); renderPresets();
 }
 
 function startKeepAlive() {
@@ -291,6 +296,378 @@ async function sendRaw() {
 }
 
 // ---------------------------------------------------------------------------
+// Datos locales (por modelo de DSP, en el almacenamiento del navegador)
+// ---------------------------------------------------------------------------
+const lsKey = (k) => `dsp-web:${S.proId}:${k}`;
+function lsGet(k, def) {
+  try { const v = localStorage.getItem(lsKey(k)); return v == null ? def : JSON.parse(v); } catch { return def; }
+}
+function lsSet(k, v) {
+  try { localStorage.setItem(lsKey(k), JSON.stringify(v)); return true; } catch { return false; }
+}
+
+const EQ = {
+  view: 'general', mode: 'string', width: 2, sel: null,
+  general: null, own: {}, types: {},
+  dirty: new Set(), syncing: false, multiOk: null, status: '',
+};
+
+function typeOf(ch) { return EQ.types[ch] || defaultSpeakerType(S.state.outModes?.[ch]?.spk); }
+function eqChannels() { return Object.keys(S.state.eq || {}).map(Number).filter((ch) => typeOf(ch) !== 'none'); }
+
+// Tras leer del DSP: carga la capa general y los tipos guardados y calcula la capa propia de cada salida.
+function initEqLayers() {
+  const n = S.bands;
+  const g = lsGet('general', null);
+  EQ.general = Array.isArray(g) && g.length === n ? g : Array(n).fill(0);
+  EQ.types = lsGet('types', {}) || {};
+  deriveOwn();
+}
+function deriveOwn(chs) {
+  for (const ch of chs || Object.keys(S.state.eq || {}).map(Number)) {
+    const bands = S.state.eq[ch];
+    EQ.own[ch] = bands.map((b, i) => ownFromFinal(b.gainDb, EQ.general[i] || 0, typeOf(ch), b.fc));
+  }
+}
+function targetGains(ch) {
+  return S.state.eq[ch].map((b, i) => finalGain(EQ.own[ch][i], EQ.general[i] || 0, typeOf(ch), b.fc));
+}
+
+// ---------------------------------------------------------------------------
+// Envío del EQ al DSP (agrupa los cambios y los manda salida por salida)
+// ---------------------------------------------------------------------------
+function queueEqSync(chs) {
+  chs.forEach((ch) => EQ.dirty.add(ch));
+  if (!EQ.syncing) syncEq().catch((e) => log('ERR', `EQ: ${e.message}`));
+}
+async function syncEq() {
+  EQ.syncing = true;
+  try {
+    while (EQ.dirty.size && S.wChar) {
+      const ch = EQ.dirty.values().next().value;
+      EQ.dirty.delete(ch);
+      setEqStatus(`Enviando salida ${ch + 1}…`);
+      await sendEqChannel(ch, targetGains(ch));
+    }
+  } finally {
+    EQ.syncing = false;
+    setEqStatus(EQ.dirty.size ? '' : 'Todo enviado al DSP.');
+  }
+}
+async function sendEqChannel(ch, gains) {
+  const bands = S.state.eq[ch];
+  const changed = gains.map((g, i) => (g !== bands[i].gainDb ? i : -1)).filter((i) => i >= 0);
+  if (!changed.length) return true;
+  const useMulti = changed.length > 3 && EQ.multiOk !== false;
+  if (useMulti) {
+    const next = bands.map((b, i) => ({ ...b, gainDb: gains[i] }));
+    const ok = await sendSet(cmd.eqMultiSet(S.proId, ch, next), `EQ salida ${ch + 1}: ${changed.length} bandas`);
+    if (ok && EQ.multiOk === null) {
+      // Primera vez en la sesión: se comprueba releyendo que el DSP entendió la trama completa.
+      const r = await transact(cmd.eqMultiGet(S.proId, ch, S.bands), `EQ_MULTI_GET salida ${ch + 1} (verificación)`);
+      EQ.multiOk = !!r?.decoded && r.decoded.bands.every((b, i) => b.gainDb === gains[i]);
+      log(EQ.multiOk ? 'OK' : 'WARN', EQ.multiOk ? 'El envío de EQ completo funciona.' : 'El envío de EQ completo no se aplicó bien: se usará banda por banda.');
+      if (EQ.multiOk) return true;
+    } else if (ok) {
+      next.forEach((b, i) => { bands[i].gainDb = b.gainDb; });
+      return true;
+    }
+    if (EQ.multiOk === null) EQ.multiOk = false;
+  }
+  let all = true;
+  for (const i of changed) {
+    if (S.state.eq[ch][i].gainDb === gains[i]) continue;
+    const b = S.state.eq[ch][i];
+    if (await sendSet(cmd.eqSet(S.proId, ch, i, { ...b, gainDb: gains[i] }), `EQ salida ${ch + 1} ${fmtHz(b.fc)} ${fmtDb(gains[i])}`)) b.gainDb = gains[i];
+    else all = false;
+  }
+  return all;
+}
+function setEqStatus(t) { EQ.status = t; const el = $('eq-status'); if (el) el.textContent = t; }
+
+// ---------------------------------------------------------------------------
+// Editor gráfico
+// ---------------------------------------------------------------------------
+const G = { W: 640, H: 360, L: 40, R: 14, T: 14, B: 40 };
+function eqLayer() { return EQ.view === 'general' ? EQ.general : EQ.own[EQ.view]; }
+function eqLimits() { return EQ.view === 'general' ? [-GENERAL_LIMIT, GENERAL_LIMIT] : [EQ_MIN, EQ_MAX]; }
+function eqFreqs() { const ch = eqChannels()[0]; return (S.state.eq[EQ.view === 'general' ? ch : EQ.view] || []).map((b) => b.fc); }
+function eqVisible() {
+  const fcs = eqFreqs();
+  if (EQ.view === 'general') return fcs.map((_, i) => i);
+  return fcs.map((f, i) => (inRange(typeOf(EQ.view), f) ? i : -1)).filter((i) => i >= 0);
+}
+const shortHz = (f) => (f >= 1000 ? `${trimNum((f / 1000).toFixed(1))}k` : String(f));
+
+function eqGeom() {
+  const vis = eqVisible(), [lo, hi] = eqLimits();
+  const pw = G.W - G.L - G.R, ph = G.H - G.T - G.B;
+  const x = (k) => G.L + (vis.length > 1 ? (k * pw) / (vis.length - 1) : pw / 2);
+  const y = (g) => G.T + ((hi - g) / (hi - lo)) * ph;
+  return { vis, lo, hi, ph, x, y };
+}
+
+function drawEqGraph() {
+  const svg = $('eq-svg');
+  if (!svg) return;
+  const { vis, lo, hi, x, y } = eqGeom();
+  const layer = eqLayer(), fcs = eqFreqs();
+  const parts = [];
+  for (let g = lo; g <= hi; g += 3) {
+    const major = g % 6 === 0;
+    parts.push(`<line x1="${G.L}" x2="${G.W - G.R}" y1="${y(g)}" y2="${y(g)}" class="${g === 0 ? 'eq-zero' : major ? 'eq-grid' : 'eq-grid2'}"/>`);
+    if (major) parts.push(`<text x="${G.L - 6}" y="${y(g) + 4}" class="eq-lbl" text-anchor="end">${g > 0 ? '+' : ''}${g}</text>`);
+  }
+  const step = vis.length > 16 ? 3 : vis.length > 9 ? 2 : 1;
+  vis.forEach((bi, k) => { if (k % step === 0 || k === vis.length - 1) parts.push(`<text x="${x(k)}" y="${G.H - 10}" class="eq-lbl" text-anchor="middle">${shortHz(fcs[bi])}</text>`); });
+  if (EQ.view !== 'general') {
+    const fin = targetGains(EQ.view);
+    parts.push(`<polyline class="eq-final" points="${vis.map((bi, k) => `${x(k)},${y(clamp(fin[bi], lo, hi))}`).join(' ')}"/>`);
+  }
+  parts.push(`<polyline class="eq-line" points="${vis.map((bi, k) => `${x(k)},${y(layer[bi])}`).join(' ')}"/>`);
+  vis.forEach((bi, k) => parts.push(`<circle cx="${x(k)}" cy="${y(layer[bi])}" r="${bi === EQ.sel ? 11 : 7}" class="eq-pt${bi === EQ.sel ? ' sel' : ''}"/>`));
+  svg.innerHTML = parts.join('');
+  const sb = $('eq-sel');
+  if (sb) {
+    sb.textContent = EQ.sel != null && vis.includes(EQ.sel) ? `${fmtHz(fcs[EQ.sel])}: ${fmtDb(layer[EQ.sel])}` : 'Toca o arrastra un punto';
+  }
+}
+
+function eqPointer(svg) {
+  let drag = null;
+  const toSvg = (ev) => {
+    const r = svg.getBoundingClientRect();
+    return { x: ((ev.clientX - r.left) / r.width) * G.W, y: ((ev.clientY - r.top) / r.height) * G.H };
+  };
+  svg.addEventListener('pointerdown', (ev) => {
+    const { vis, x, lo, hi, ph } = eqGeom();
+    if (!vis.length) return;
+    const p = toSvg(ev);
+    let best = 0;
+    vis.forEach((_, k) => { if (Math.abs(x(k) - p.x) < Math.abs(x(best) - p.x)) best = k; });
+    EQ.sel = vis[best];
+    const allowed = eqFreqs().map((_, i) => vis.includes(i));
+    drag = { id: ev.pointerId, y0: p.y, start: eqLayer().slice(), idx: vis[best], allowed, scale: (hi - lo) / ph, lo, hi, moved: false };
+    svg.setPointerCapture(ev.pointerId);
+    drawEqGraph();
+    ev.preventDefault();
+  });
+  svg.addEventListener('pointermove', (ev) => {
+    if (!drag || ev.pointerId !== drag.id) return;
+    const p = toSvg(ev);
+    const target = drag.start[drag.idx] + (drag.y0 - p.y) * drag.scale;
+    const width = EQ.mode === 'string' ? EQ.width : 0;
+    const next = dragCurve(drag.start, drag.idx, Math.round(target * 2) / 2, width, drag.lo, drag.hi, drag.allowed);
+    const layer = eqLayer();
+    next.forEach((g, i) => { if (layer[i] !== g) { layer[i] = g; drag.moved = true; } });
+    drawEqGraph();
+  });
+  const end = (ev) => {
+    if (!drag || ev.pointerId !== drag.id) return;
+    const moved = drag.moved;
+    drag = null;
+    if (moved) commitEqLayer();
+  };
+  svg.addEventListener('pointerup', end);
+  svg.addEventListener('pointercancel', end);
+}
+
+// Guarda la capa editada y manda al DSP las salidas afectadas.
+function commitEqLayer() {
+  if (EQ.view === 'general') { lsSet('general', EQ.general); queueEqSync(eqChannels()); } else queueEqSync([EQ.view]);
+  drawEqGraph();
+}
+function nudgeSel(delta) {
+  if (EQ.sel == null) return;
+  const [lo, hi] = eqLimits();
+  const layer = eqLayer();
+  layer[EQ.sel] = Math.round(clamp(layer[EQ.sel] + delta, lo, hi) * 10) / 10;
+  commitEqLayer();
+}
+function setSel(v) {
+  if (EQ.sel == null) return;
+  eqLayer()[EQ.sel] = v;
+  commitEqLayer();
+}
+
+function renderEq() {
+  const el = $('eq');
+  if (!S.wChar || !S.state.eq || !EQ.general || !eqChannels().length) { el.innerHTML = ''; return; }
+  const chs = eqChannels();
+  if (EQ.view !== 'general' && !chs.includes(EQ.view)) EQ.view = 'general';
+  const label = (ch) => `Salida ${ch + 1} · ${SPEAKER_TYPES[typeOf(ch)].name}`;
+  const views = [`<option value="general"${EQ.view === 'general' ? ' selected' : ''}>General (todas las salidas)</option>`,
+    ...chs.map((ch) => `<option value="${ch}"${EQ.view === ch ? ' selected' : ''}>${esc(label(ch))}</option>`)].join('');
+  const isGen = EQ.view === 'general';
+  const range = !isGen && SPEAKER_TYPES[typeOf(EQ.view)].range;
+  el.innerHTML = `
+  <section class="card">
+    <h3>Ecualizador</h3>
+    <div class="row" style="margin-bottom:8px">
+      <select id="eq-view" aria-label="Qué ecualizar">${views}</select>
+    </div>
+    <p class="note">${isGen
+      ? 'El EQ general se suma a cada salida, solo en las frecuencias que corresponden a su tipo de parlante.'
+      : `Ajuste propio de esta salida (línea continua), que se suma al general. La línea discontinua es el resultado final. Se muestran solo las frecuencias de un ${esc(SPEAKER_TYPES[typeOf(EQ.view)].name.toLowerCase())}: ${fmtHz(range[0])} a ${fmtHz(range[1])}. Cambia el tipo en el panel Control.`}</p>
+    <div class="seg" role="group" aria-label="Modo de arrastre">
+      <button id="eq-m-string" class="${EQ.mode === 'string' ? 'on' : ''}">Cuerda</button>
+      <button id="eq-m-single" class="${EQ.mode === 'single' ? 'on' : ''}">Una banda</button>
+      <select id="eq-width" ${EQ.mode === 'string' ? '' : 'hidden'} aria-label="Ancho de la cuerda">
+        <option value="1"${EQ.width === 1 ? ' selected' : ''}>Estrecha</option>
+        <option value="2"${EQ.width === 2 ? ' selected' : ''}>Media</option>
+        <option value="4"${EQ.width === 4 ? ' selected' : ''}>Ancha</option>
+      </select>
+    </div>
+    <svg id="eq-svg" viewBox="0 0 ${G.W} ${G.H}" role="img" aria-label="Curva de ecualización"></svg>
+    <div class="row eq-sel-row">
+      <b id="eq-sel"></b>
+      <button id="eq-down" aria-label="Bajar 0,5 dB">−0,5</button>
+      <button id="eq-up" aria-label="Subir 0,5 dB">+0,5</button>
+      <button id="eq-zero">0 dB</button>
+    </div>
+    <div class="row" style="margin-top:8px">
+      ${isGen ? `<select id="eq-curve" aria-label="Curva de partida"><option value="">Curva de partida…</option>${Object.entries(STARTER_CURVES).map(([k, c]) => `<option value="${k}">${esc(c.name)}</option>`).join('')}</select>` : ''}
+      <button id="eq-flat">Poner plano</button>
+    </div>
+    <p class="note" id="eq-status">${esc(EQ.status)}</p>
+  </section>`;
+  $('eq-view').addEventListener('change', (e) => { EQ.view = e.target.value === 'general' ? 'general' : +e.target.value; EQ.sel = null; renderEq(); });
+  $('eq-m-string').addEventListener('click', () => { EQ.mode = 'string'; renderEq(); });
+  $('eq-m-single').addEventListener('click', () => { EQ.mode = 'single'; renderEq(); });
+  $('eq-width').addEventListener('change', (e) => { EQ.width = +e.target.value; });
+  $('eq-down').addEventListener('click', () => nudgeSel(-0.5));
+  $('eq-up').addEventListener('click', () => nudgeSel(0.5));
+  $('eq-zero').addEventListener('click', () => setSel(0));
+  $('eq-flat').addEventListener('click', () => {
+    if (!confirm(isGen ? '¿Poner plano el EQ general?' : `¿Poner plano el ajuste propio de la salida ${EQ.view + 1}?`)) return;
+    eqLayer().fill(0); commitEqLayer();
+  });
+  $('eq-curve')?.addEventListener('change', (e) => {
+    const c = STARTER_CURVES[e.target.value];
+    if (!c) return;
+    if (!confirm(`Se reemplazará el EQ general por "${c.name}". ¿Continuar?`)) { e.target.value = ''; return; }
+    c.gains.forEach((g, i) => { if (i < EQ.general.length) EQ.general[i] = g; });
+    commitEqLayer();
+  });
+  eqPointer($('eq-svg'));
+  drawEqGraph();
+}
+
+// ---------------------------------------------------------------------------
+// Ganancia por salida y tipo de parlante
+// ---------------------------------------------------------------------------
+const gainTimers = {};
+function onGainInput(e) {
+  const ch = +e.target.dataset.ch, v = +e.target.value;
+  $(`gain-val-${ch}`).textContent = fmtDb(v);
+  clearTimeout(gainTimers[ch]);
+  gainTimers[ch] = setTimeout(() => setGain(ch, { gainDb: v }), 350);
+}
+async function setGain(ch, change) {
+  const g = { ...S.state.gains[ch], ...change };
+  const what = change.mute !== undefined ? (g.mute ? 'silenciar' : 'quitar silencio') : change.phase180 !== undefined ? (g.phase180 ? 'fase invertida' : 'fase normal') : fmtDb(g.gainDb);
+  if (await sendSet(cmd.gainSet(S.proId, ch, g), `Ganancia salida ${ch + 1}: ${what}`)) S.state.gains[ch] = g;
+  renderAll(); renderControl();
+}
+function setSpeakerType(ch, type) {
+  EQ.types[ch] = type;
+  lsSet('types', EQ.types);
+  // La capa propia no cambia; cambia a qué bandas se aplica el general.
+  if (S.state.eq?.[ch]) queueEqSync([ch]);
+  renderControl(); renderEq();
+}
+
+// ---------------------------------------------------------------------------
+// Presets de usuario (3 espacios en el navegador + exportar/importar)
+// ---------------------------------------------------------------------------
+const SLOTS = 3;
+function snapshotNow(name) {
+  return makeSnapshot({
+    name, model: S.model?.name, proId: S.proId, outputs: S.outputs,
+    types: Object.fromEntries(Array.from({ length: S.outputs }, (_, ch) => [ch, typeOf(ch)])),
+    general: EQ.general, eq: S.state.eq, hpf: S.state.hpf, lpf: S.state.lpf, gains: S.state.gains,
+  });
+}
+function saveSlot(i) {
+  const cur = lsGet(`slot${i}`, null);
+  const name = prompt(`Nombre para el espacio ${i + 1}:`, cur?.name || `Mi ajuste ${i + 1}`);
+  if (name == null) return;
+  if (cur && !confirm(`El espacio ${i + 1} ya tiene "${cur.name}". ¿Sobrescribirlo?`)) return;
+  const snap = snapshotNow(name.trim() || `Mi ajuste ${i + 1}`);
+  if (lsSet(`slot${i}`, snap)) log('OK', `Guardado "${snap.name}" en el espacio ${i + 1}.`);
+  else log('ERR', 'El navegador no permitió guardar (¿modo privado?). Usa "Exportar".');
+  renderPresets();
+}
+async function applySnapshot(p) {
+  const err = checkSnapshot(p, S.proId, S.outputs);
+  if (err) { log('ERR', `No se puede cargar: ${err}`); alert(err); return; }
+  if (!confirm(`Se aplicará "${p.name}" al DSP: filtros, ganancias y ecualizador de todas las salidas (el volumen maestro no cambia). Baja el volumen antes. ¿Continuar?`)) return;
+  log('INFO', `Aplicando "${p.name}"…`);
+  if (p.types) { EQ.types = Object.fromEntries(Object.entries(p.types).map(([k, v]) => [+k, v])); lsSet('types', EQ.types); }
+  if (Array.isArray(p.general) && p.general.length === S.bands) { EQ.general = p.general.slice(); lsSet('general', EQ.general); }
+  let fails = 0;
+  for (let ch = 0; ch < S.outputs; ch++) {
+    const c = p.channels[ch];
+    if (c.hpf && !(await sendSet(cmd.hpfSet(S.proId, ch, c.hpf), `Paso alto salida ${ch + 1}`))) fails++;
+    if (c.lpf && !(await sendSet(cmd.lpfSet(S.proId, ch, c.lpf), `Paso bajo salida ${ch + 1}`))) fails++;
+    if (c.gain && !(await sendSet(cmd.gainSet(S.proId, ch, c.gain), `Ganancia salida ${ch + 1}`))) fails++;
+    if (c.eq?.length === S.state.eq?.[ch]?.length) {
+      c.eq.forEach((b, i) => { S.state.eq[ch][i].q = b.q; S.state.eq[ch][i].fc = b.fc; });
+      if (!(await sendEqChannel(ch, c.eq.map((b) => b.gainDb)))) fails++;
+    }
+  }
+  log(fails ? 'WARN' : 'OK', `"${p.name}" aplicado${fails ? ` con ${fails} errores` : ''}. Releyendo para comprobar…`);
+  await readAll();
+}
+function exportSnapshot(snap) {
+  const text = JSON.stringify(snap);
+  const blob = new Blob([text], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `dsp-${(snap.name || 'preset').replace(/[^\w-]+/g, '_')}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  navigator.clipboard?.writeText(text).then(() => log('OK', 'Preset copiado también al portapapeles como texto.'), () => {});
+  const ta = $('preset-text');
+  ta.hidden = false; ta.value = text;
+}
+function importText(text) {
+  let p;
+  try { p = JSON.parse(text); } catch { log('ERR', 'El texto no es un preset válido.'); return; }
+  applySnapshot(p).catch((e) => log('ERR', e.message));
+}
+
+function renderPresets() {
+  const el = $('presets');
+  if (!S.wChar || !S.state.eq || !EQ.general) { el.innerHTML = ''; return; }
+  const slots = Array.from({ length: SLOTS }, (_, i) => {
+    const p = lsGet(`slot${i}`, null);
+    return `<div class="slot"><div><b>${i + 1}. ${p ? esc(p.name) : '<span class="muted">Vacío</span>'}</b>${p ? `<br><small class="muted">${esc(new Date(p.date).toLocaleString('es'))}</small>` : ''}</div>
+      <div class="row"><button data-save="${i}">Guardar</button>${p ? `<button data-load="${i}" class="primary">Cargar</button><button data-exp="${i}">Exportar</button>` : ''}</div></div>`;
+  }).join('');
+  el.innerHTML = `
+  <section class="card">
+    <h3>Mis ajustes</h3>
+    <p class="note">Guarda la configuración completa (EQ, filtros y ganancias; no el volumen) en este navegador. Exporta para tener una copia o compartirla.</p>
+    ${slots}
+    <div class="row" style="margin-top:10px">
+      <button id="btn-exp-now">Exportar lo actual</button>
+      <label class="filebtn"><input type="file" id="preset-file" accept=".json,application/json"><span>Importar archivo…</span></label>
+      <button id="btn-paste">Pegar texto…</button>
+    </div>
+    <textarea id="preset-text" hidden rows="4" style="width:100%;margin-top:8px;font:12px ui-monospace,monospace" placeholder="Pega aquí el texto de un preset"></textarea>
+    <button id="btn-paste-go" hidden>Aplicar texto pegado</button>
+  </section>`;
+  el.querySelectorAll('[data-save]').forEach((b) => b.addEventListener('click', () => saveSlot(+b.dataset.save)));
+  el.querySelectorAll('[data-load]').forEach((b) => b.addEventListener('click', () => applySnapshot(lsGet(`slot${b.dataset.load}`, null)).catch((e) => log('ERR', e.message))));
+  el.querySelectorAll('[data-exp]').forEach((b) => b.addEventListener('click', () => exportSnapshot(lsGet(`slot${b.dataset.exp}`, null))));
+  $('btn-exp-now').addEventListener('click', () => exportSnapshot(snapshotNow(`${S.model?.name || 'DSP'} ${new Date().toLocaleDateString('es')}`)));
+  $('preset-file').addEventListener('change', async (e) => { const f = e.target.files[0]; if (f) importText(await f.text()); e.target.value = ''; });
+  $('btn-paste').addEventListener('click', () => { const ta = $('preset-text'); ta.hidden = false; ta.value = ''; ta.focus(); $('btn-paste-go').hidden = false; });
+  $('btn-paste-go').addEventListener('click', () => importText($('preset-text').value));
+}
+
+// ---------------------------------------------------------------------------
 // Control (escritura)
 // ---------------------------------------------------------------------------
 const TYPE_LR24 = 11;          // Linkwitz-Riley 24 dB/oct
@@ -321,15 +698,14 @@ async function setMaster(change) {
   renderAll(); renderControl();
 }
 
-function readXoverRow(kind, ch) {
-  const row = document.querySelector(`[data-xo="${kind}"][data-ch="${ch}"]`);
+function readXoverRow(row) {
   const fc = clampInt(row.querySelector('.xo-fc').value, 20, 20000, 20);
   return { fc, type: +row.querySelector('.xo-type').value, bypass: !row.querySelector('.xo-on').checked };
 }
 async function onXoverChange(e) {
   const row = e.target.closest('[data-xo]');
   const kind = row.dataset.xo, ch = +row.dataset.ch;
-  const v = readXoverRow(kind, ch);
+  const v = readXoverRow(row);
   const list = S.state[kind];
   const prev = list?.[ch];
   const spk = S.state.outModes?.[ch]?.spk;
@@ -390,17 +766,26 @@ function renderControl() {
   const rows = Array.from({ length: n }, (_, i) => {
     const om = st.outModes?.[i];
     const mode = om ? `${SPK[om.spk] ?? 'spk ' + om.spk}${om.side ? ' ' + (SIDE[om.side] ?? '') : ''}` : '';
-    return `<div class="out-ctl"><div class="out-h">Salida ${i + 1} <span class="muted">${esc(mode)}</span></div>${xoBlock('hpf', i)}${xoBlock('lpf', i)}</div>`;
+    const t = typeOf(i), g = st.gains?.[i];
+    const typeSel = `<select class="spk-type" data-ch="${i}" aria-label="Tipo de parlante de la salida ${i + 1}">${Object.entries(SPEAKER_TYPES).map(([k, v]) => `<option value="${k}"${k === t ? ' selected' : ''}>${esc(v.name)}</option>`).join('')}</select>`;
+    const gainRow = g ? `<div class="gain-row"><span class="xo-name">Ganancia</span>
+      <input type="range" class="ch-gain" data-ch="${i}" min="-60" max="6" step="0.5" value="${g.gainDb}" aria-label="Ganancia salida ${i + 1}">
+      <b id="gain-val-${i}" class="gain-val">${fmtDb(g.gainDb)}</b></div>
+      <div class="xo"><span class="xo-name"></span>
+      <label><input type="checkbox" class="ch-mute" data-ch="${i}"${g.mute ? ' checked' : ''}> Silenciar</label>
+      <label><input type="checkbox" class="ch-phase" data-ch="${i}"${g.phase180 ? ' checked' : ''}> Invertir fase</label></div>` : '';
+    return `<div class="out-ctl"><div class="out-h">Salida ${i + 1} <span class="muted">${esc(mode)}</span></div>
+      <div class="xo"><span class="xo-name">Parlante</span>${typeSel}</div>${gainRow}${xoBlock('hpf', i)}${xoBlock('lpf', i)}</div>`;
   }).join('');
   const unprotected = (st.outModes || []).some((om, i) => om.spk === 4 && st.hpf?.[i]?.bypass);
   const pi = st.presetInfo;
   el.innerHTML = `
   <section class="card ctl-card">
     <h3>Control</h3>
-    <p class="note">Cada cambio se envía al DSP al momento y se confirma en el registro. Baja el volumen del equipo antes de tocar los filtros.</p>
+    <p class="note">Cada cambio se envía al DSP al momento y se confirma en el registro. Baja el volumen del equipo antes de tocar los filtros. El volumen maestro sube o baja todo; la ganancia de cada salida sirve para equilibrar unos parlantes con otros.</p>
     <div class="vol-row">
       <span>Volumen maestro <b id="vol-val">${fmtDb(m.gainDb)}</b></span>
-      <input type="range" id="vol" min="-60" max="0" step="1" value="${Math.round(m.gainDb)}" aria-label="Volumen maestro">
+      <input type="range" id="vol" min="-60" max="6" step="1" value="${Math.round(m.gainDb)}" aria-label="Volumen maestro">
       <button id="btn-mute">${m.mute ? 'Quitar silencio' : 'Silenciar'}</button>
     </div>
     ${unprotected ? `<div class="row" style="margin-bottom:12px"><button id="btn-protect" class="primary">Proteger agudos (paso alto ${fmtHz(TWEETER_HPF)})</button></div>` : ''}
@@ -412,7 +797,11 @@ function renderControl() {
   $('btn-mute').addEventListener('click', () => setMaster({ mute: !S.state.master.mute }));
   $('btn-protect')?.addEventListener('click', () => protectTweeters().catch((e) => log('ERR', e.message)));
   $('btn-save')?.addEventListener('click', () => savePreset().catch((e) => log('ERR', e.message)));
-  el.querySelectorAll('.xo input, .xo select').forEach((x) => x.addEventListener('change', (e) => onXoverChange(e).catch((er) => log('ERR', er.message))));
+  el.querySelectorAll('.spk-type').forEach((x) => x.addEventListener('change', (e) => setSpeakerType(+e.target.dataset.ch, e.target.value)));
+  el.querySelectorAll('.ch-gain').forEach((x) => x.addEventListener('input', onGainInput));
+  el.querySelectorAll('.ch-mute').forEach((x) => x.addEventListener('change', (e) => setGain(+e.target.dataset.ch, { mute: e.target.checked })));
+  el.querySelectorAll('.ch-phase').forEach((x) => x.addEventListener('change', (e) => setGain(+e.target.dataset.ch, { phase180: e.target.checked })));
+  el.querySelectorAll('.xo[data-xo] input, .xo[data-xo] select').forEach((x) => x.addEventListener('change', (e) => onXoverChange(e).catch((er) => log('ERR', er.message))));
 }
 
 // ---------------------------------------------------------------------------
@@ -513,15 +902,6 @@ function renderAll() {
       ];
     });
     out.push(card('Salidas', table(['Salida', 'Modo', 'Ganancia', 'Paso alto', 'Paso bajo', 'Retardo'], rows)));
-  }
-  if (st.eq && Object.keys(st.eq).length) {
-    const blocks = Object.entries(st.eq).map(([ch, bands]) => {
-      const active = bands.filter((b) => !b.bypass && b.gainDb !== 0);
-      const rows = bands.map((b) => [b.band + 1, fmtHz(b.fc), fmtDb(b.gainDb), b.q, b.type, b.bypass ? 'sí' : '']);
-      return `<details><summary>Salida ${+ch + 1} — ${active.length ? `${active.length} banda${active.length === 1 ? "" : "s"} modificada${active.length === 1 ? "" : "s"}` : 'plana'}</summary>${
-        table(['Banda', 'Frecuencia', 'Ganancia', 'Q', 'Tipo', 'Bypass'], rows)}</details>`;
-    });
-    out.push(card('Ecualizador', blocks.join('')));
   }
   if (st.mix) {
     const names = S.model?.inputNames || [];

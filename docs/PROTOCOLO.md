@@ -134,7 +134,7 @@ Las respuestas a un *GET* usan **el mismo código** de comando y su payload tien
 | `0x0403` / `0x0503` | Posición de escucha | `G, 0` | `G, 0, X s16, Y s16, mode u8` |
 | — / `0x0504` | Bypass de retardo (todos) | — | `G, n`, y luego `n × bypass u8` |
 | `0x0601` / `0x0701` | Banda de EQ | `G, ch, banda, 0` | `G, ch, banda, 0, fc u16, gain s16, q u16, type u8, bypass u8` |
-| `0x0602` / `0x0702` | EQ (todas las bandas) | `G, ch, n, 0` | `G, ch, n, 0`, y luego `n ×` (`fc u16, gain s16, q u16, type u8, bypass u8`) |
+| `0x0602` / `0x0702` | EQ (todas las bandas) | `G, ch, n, 0` | `G, ch, n, 0`, y luego `n ×` (`fc u16, gain s16, q u16, type u8, bypass u8`). El SET (`0x0702`) usa el mismo payload que esta respuesta (`ChEqMultiSet`) y contesta ACK. |
 | — / `0x0703` | Bypass EQ (todas las bandas) | — | `G, ch, n`, y luego `n × bypass u8` |
 | — / `0x0704` | Reset de EQ del canal | — | `G, ch` |
 | `0x0801` / `0x0901` | Filtro paso alto (HPF) | `G, ch` | `G, ch, fc u16, type u8, bypass u8` |
@@ -307,8 +307,11 @@ Ya confirmado:
 
 - ✅ **Escritura**: `MASTERVOL_SET` con el mismo valor → ACK `00` y la relectura coincide. Si se pierde una respuesta, el reintento funciona (visto en `MIX_MULTI_GET`).
 
+- ✅ Los cambios enviados con `SET` **se conservan al apagar y encender el DSP** (comprobado por el usuario).
+- Rangos de la app original (controles deslizantes): volumen maestro y ganancia por canal **−60 a +6 dB** (pasos de 1 dB); booster −6 a +6 dB; EQ: ganancia **±15 dB** (pasos de 0,1), Q 0,3 a 15, frecuencia 20 Hz a 20 kHz.
+
 Pendiente:
-1. Si los `SET` se guardan solos al apagar el DSP o hace falta `PRESET_SAVE`.
+1. `EQ_MULTI_SET` (0x0702) no se ha probado aún con el equipo real. La web lo verifica la primera vez releyendo la salida y, si no coincide, pasa a enviar banda por banda (`EQ_SET`).
 2. Si hay un **MTU** mayor de 20 bytes disponible (enviaría más rápido).
 3. Significado exacto de `site`/`side`, `mix gain`, `noise gate Thd`, `REMOUT` y `PRESET_COPY`.
 4. Tipos de banda de EQ distintos de 0.

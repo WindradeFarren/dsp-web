@@ -71,6 +71,28 @@ progress[hidden] { display: none; }
 .xo-name { width: 72px; font-size: 13px; color: var(--muted); }
 .xo input[type=number] { width: 78px; }
 .xo select { max-width: 100%; }
+.gain-row { display: grid; grid-template-columns: 72px minmax(0, 1fr) 70px; gap: 6px; align-items: center; }
+.gain-row input[type=range] { width: 100%; accent-color: var(--accent); }
+.gain-val { text-align: right; font-size: 14px; }
+.spk-type { max-width: 100%; }
+#eq-svg { width: 100%; height: auto; display: block; touch-action: none; user-select: none; -webkit-user-select: none; margin: 8px 0; }
+#eq-svg .eq-grid { stroke: var(--border); stroke-width: 1; }
+#eq-svg .eq-grid2 { stroke: var(--border); stroke-width: 1; stroke-dasharray: 2 4; }
+#eq-svg .eq-zero { stroke: var(--muted); stroke-width: 1.5; }
+#eq-svg .eq-lbl { fill: var(--muted); font-size: 18px; }
+#eq-svg .eq-line { fill: none; stroke: var(--accent); stroke-width: 3; stroke-linejoin: round; }
+#eq-svg .eq-final { fill: none; stroke: var(--warn); stroke-width: 2; stroke-dasharray: 6 4; }
+#eq-svg .eq-pt { fill: var(--panel); stroke: var(--accent); stroke-width: 2.5; }
+#eq-svg .eq-pt.sel { fill: var(--accent); }
+.seg { display: flex; gap: 0; align-items: center; flex-wrap: wrap; }
+.seg button { border-radius: 0; }
+.seg button:first-child { border-radius: 8px 0 0 8px; }
+.seg button:nth-child(2) { border-radius: 0 8px 8px 0; margin-left: -1px; margin-right: 8px; }
+.seg button.on { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+.eq-sel-row b { min-width: 140px; }
+.slot { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 0; border-bottom: 1px solid var(--border); }
+.filebtn { position: relative; padding: 8px 14px; border: 1px solid var(--border); border-radius: 8px; cursor: pointer; }
+.filebtn input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
 .grid2 { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
 </style>
 </head>
@@ -124,6 +146,8 @@ progress[hidden] { display: none; }
       <div id="summary"></div>
     </section>
     <div id="control" class="col"></div>
+    <div id="eq" class="col"></div>
+    <div id="presets" class="col"></div>
     <div id="state" class="col"></div>
   </div>
   <div class="col">

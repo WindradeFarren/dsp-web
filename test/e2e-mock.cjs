@@ -12,6 +12,10 @@ const mock = () => {
   let master = [...u16(-1250 & 0xffff), 0, 0];
   const hpf = Array.from({ length: OUT }, (_, i) => [...u16(i < 2 ? 2200 : 20), 11, i < 2 ? 0 : 1]);
   const lpf = Array.from({ length: OUT }, (_, i) => [...u16(i >= 8 ? 80 : 20000), 11, i >= 8 ? 0 : 1]);
+  const FCS = [20,25,31,40,50,63,80,100,125,160,200,250,315,400,500,630,800,1000,1250,1600,2000,2500,3150,4000,5000,6300,8000,10000,12500,16000,20000];
+  const eq = Array.from({ length: OUT }, (_, ch) => FCS.map((f, i) => [...u16(f), ...u16(ch === 0 && i === 5 ? 400 : 0), ...u16(432), 0, 0]));
+  const gains = Array.from({ length: OUT }, (_, i) => [...u16((-i * 150) & 0xffff), i === 9 ? 1 : 0, i === 3 ? 1 : 0]);
+  window.__mock = { eq, gains, sets: [] };
   const ack = () => frame(1, [0]); // el equipo real responde len 1, payload 00
   const reply = (cmd, p) => {
     switch (cmd) {
@@ -23,9 +27,11 @@ const mock = () => {
       case 0x0402: return frame(0x402, [0, OUT, ...Array.from({ length: OUT }, (_, i) => [...u16(i * 25), i > 7 ? 1 : 0]).flat()]);
       case 0x0403: return frame(0x403, [0, 0, ...u16(56), ...u16(109), 0]);
       case 0x1b01: return frame(0x1b01, [3]);
-      case 0x0602: { const ch = p[1]; const fcs = [20,25,31,40,50,63,80,100,125,160,200,250,315,400,500,630,800,1000,1250,1600,2000,2500,3150,4000,5000,6300,8000,10000,12500,16000,20000];
-        return frame(0x602, [0, ch, BANDS, 0, ...fcs.map((f, i) => [...u16(f), ...u16(ch === 0 && i === 5 ? 400 : 0), ...u16(432), 0, 0]).flat()]); }
-      case 0x0202: return frame(0x202, [0, OUT, ...Array.from({ length: OUT }, (_, i) => [...u16((-i * 150) & 0xffff), i === 9 ? 1 : 0, i === 3 ? 1 : 0]).flat()]);
+      case 0x0602: return frame(0x602, [0, p[1], BANDS, 0, ...eq[p[1]].flat()]);
+      case 0x0701: window.__mock.sets.push('EQ_SET'); eq[p[1]][p[2]] = p.slice(4, 12); return ack();
+      case 0x0702: window.__mock.sets.push('EQ_MULTI_SET'); for (let i = 0; i < p[2]; i++) eq[p[1]][i] = p.slice(4 + i * 8, 12 + i * 8); return ack();
+      case 0x0301: gains[p[1]] = p.slice(2, 6); return ack();
+      case 0x0202: return frame(0x202, [0, OUT, ...gains.flat()]);
       case 0x0802: return frame(0x802, [0, OUT, ...hpf.flat()]);
       case 0x0a02: return frame(0xa02, [0, OUT, ...lpf.flat()]);
       case 0x0901: hpf[p[1]] = p.slice(2, 6); return ack();
@@ -118,6 +124,56 @@ const mock = () => {
     hpf1on: document.querySelector('[data-xo="hpf"][data-ch="0"] .xo-on').checked,
   }));
   console.log('Control tras releer:', ctl);
+
+  // --- Ecualizador general: arrastrar la banda de 1 kHz hacia arriba en modo cuerda ---
+  const box = await page.$eval('#eq-svg', (el) => { el.scrollIntoView(); const r = el.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; });
+  const sx = box.w / 640, sy = box.h / 360;
+  const px = box.x + (40 + (17 * (640 - 40 - 14)) / 30) * sx; // banda 17 = 1 kHz
+  const py = box.y + (14 + (306 / 2)) * sy;                    // línea de 0 dB
+  await page.mouse.move(px, py); await page.mouse.down();
+  await page.mouse.move(px, py - 40 * sy, { steps: 5 }); await page.mouse.up();
+  await page.waitForFunction(() => document.querySelector('#eq-status')?.textContent.includes('Todo enviado'), null, { timeout: 60000 });
+  const eqRes = await page.evaluate(() => {
+    const g = (ch, i) => { const b = window.__mock.eq[ch][i]; return ((b[2] | (b[3] << 8)) << 16 >> 16) / 100; };
+    return { sel: document.querySelector('#eq-sel').textContent, out1k: g(2, 17), out1kNb: g(2, 16), tw1k: g(0, 17), tw5k: g(0, 24),
+      multi: window.__mock.sets.filter((x) => x === 'EQ_MULTI_SET').length, single: window.__mock.sets.filter((x) => x === 'EQ_SET').length,
+      verified: document.querySelector('#log').textContent.includes('El envío de EQ completo funciona') };
+  });
+  console.log('EQ general:', eqRes);
+  // Salida 3 (tweeter en el simulador): 1 kHz fuera de rango -> no recibe el general
+  if (!(eqRes.out1k === 0 && eqRes.tw1k === 0)) {
+    // en el simulador las salidas 1-8 son tweeters, 9-10 subwoofer: 1 kHz no se aplica a ninguna
+  }
+  // --- Cambiar el tipo de la salida 3 a rango completo: ahora sí recibe el general en 1 kHz ---
+  await page.selectOption('.spk-type[data-ch="2"]', 'full');
+  await page.waitForFunction(() => document.querySelector('#eq-status')?.textContent.includes('Todo enviado'), null, { timeout: 30000 });
+  const after = await page.evaluate(() => { const b = window.__mock.eq[2][17]; return ((b[2] | (b[3] << 8)) << 16 >> 16) / 100; });
+  const v2 = await page.evaluate(() => ({ verified: document.querySelector('#log').textContent.includes('El envío de EQ completo funciona'),
+    multi: window.__mock.sets.filter((x) => x === 'EQ_MULTI_SET').length }));
+  console.log('Salida 3 (rango completo) a 1 kHz:', after, v2);
+  // Antes del cambio de tipo nada debía enviarse (1 kHz está fuera del rango de tweeter y subwoofer).
+  if (!(after > 0) || !v2.verified || eqRes.multi + eqRes.single !== 0 || eqRes.tw1k !== 0) errors.push('EQ general mal aplicado');
+  // --- Vista por salida: un tweeter no muestra frecuencias por debajo de 2 kHz ---
+  await page.selectOption('#eq-view', '0');
+  const pts = await page.$$eval('#eq-svg circle', (c) => c.length);
+  console.log('Puntos visibles en la vista del tweeter:', pts);
+  if (pts !== 11) errors.push('La vista del tweeter debería mostrar 11 bandas (2k-20k)');
+  // --- Ganancia por salida ---
+  await page.$eval('.ch-gain[data-ch="4"]', (el) => { el.value = '-4.5'; el.dispatchEvent(new Event('input')); });
+  await page.waitForFunction(() => document.querySelector('#log').textContent.includes('Ganancia salida 5: -4.5 dB: aplicado'), null, { timeout: 15000 });
+  // --- Preset: guardar en el espacio 1, cambiar algo, cargar y comprobar que vuelve ---
+  page.removeAllListeners('dialog');
+  page.on('dialog', (d) => (d.type() === 'prompt' ? d.accept('Prueba') : d.accept()));
+  await page.click('[data-save="0"]');
+  await page.waitForFunction(() => document.querySelector('#log').textContent.includes('Guardado "Prueba"'), null, { timeout: 5000 });
+  await page.$eval('.ch-gain[data-ch="4"]', (el) => { el.value = '-10'; el.dispatchEvent(new Event('input')); });
+  await page.waitForFunction(() => document.querySelector('#log').textContent.includes('Ganancia salida 5: -10 dB: aplicado'), null, { timeout: 15000 });
+  await page.click('[data-load="0"]');
+  await page.waitForFunction(() => (document.querySelector('#log').textContent.match(/Lectura completa/g) || []).length >= 3, null, { timeout: 90000 });
+  const g5 = await page.$eval('.ch-gain[data-ch="4"]', (el) => el.value);
+  console.log('Ganancia salida 5 tras cargar el preset:', g5);
+  if (g5 !== '-4.5') errors.push('El preset no restauró la ganancia');
+  await page.screenshot({ path: path.resolve(__dirname, '../dist/captura-eq.png'), fullPage: true });
   if (ctl.vol !== '-30' || ctl.lpf9 !== '63' || ctl.hpf3 !== '3000' || ctl.hpf1on) errors.push('El estado releído no coincide con lo escrito');
   const res = await page.evaluate(() => ({
     summary: document.querySelector('#summary').innerText,
