@@ -15,18 +15,36 @@ const mock = () => {
   const FCS = [20,25,31,40,50,63,80,100,125,160,200,250,315,400,500,630,800,1000,1250,1600,2000,2500,3150,4000,5000,6300,8000,10000,12500,16000,20000];
   const eq = Array.from({ length: OUT }, (_, ch) => FCS.map((f, i) => [...u16(f), ...u16(ch === 0 && i === 5 ? 400 : 0), ...u16(432), 0, 0]));
   const gains = Array.from({ length: OUT }, (_, i) => [...u16((-i * 150) & 0xffff), i === 9 ? 1 : 0, i === 3 ? 1 : 0]);
-  window.__mock = { eq, gains, sets: [] };
+  const delays = Array.from({ length: OUT }, (_, i) => [...u16(i * 25), i > 7 ? 1 : 0]);
+  const names = Array.from({ length: 8 }, (_, i) => name20(['Calle', 'Concierto'][i] || ''));
+  const pinfo = { startUp: 0, current: 1, mask: 3 };
+  const booster = [2, 0, -1, 3];
+  let insrc = [1, 3], atten = 3, ngate = [...u16(-120 & 0xffff), 1], remote = [...u16(1), ...u16(1)];
+  const mix = Array.from({ length: OUT }, (_, i) => Array.from({ length: 14 }, (_, j) => (j === i % 2 ? 100 : 0)));
+  window.__mock = { eq, gains, delays, names, pinfo, booster, mix, sets: [], get insrc() { return insrc; }, get atten() { return atten; }, get ngate() { return ngate; }, get remote() { return remote; } };
+  const s16v = (b, i) => ((b[i] | (b[i + 1] << 8)) << 16) >> 16;
   const ack = () => frame(1, [0]); // el equipo real responde len 1, payload 00
   const reply = (cmd, p) => {
     switch (cmd) {
       case 0x0003: if (dropFirstInfo) { dropFirstInfo = false; return null; } return frame(3, [...u16(PRO), 0, 1, 4, 7, 23, 11, 2]);
       case 0x0005: return frame(5, name20('').slice(0, 8));
-      case 0x0101: return frame(0x101, [0, 1, 0x03, 0x00]);
-      case 0x0104: return frame(0x104, [2, 0, ...name20('Calle'), 1, ...name20('Concierto')]);
-      case 0x0e02: return frame(0xe02, [4, ...u16(2), ...u16(0), ...u16(-1 & 0xffff), ...u16(3)]);
-      case 0x0402: return frame(0x402, [0, OUT, ...Array.from({ length: OUT }, (_, i) => [...u16(i * 25), i > 7 ? 1 : 0]).flat()]);
+      case 0x0101: return frame(0x101, [pinfo.startUp, pinfo.current, ...u16(pinfo.mask)]);
+      case 0x0102: window.__mock.sets.push('PRESET_STARTUP'); pinfo.startUp = p[0]; return ack();
+      case 0x0104: return frame(0x104, [8, ...names.flatMap((n, i) => [i, ...n])]);
+      case 0x0105: window.__mock.sets.push('PRESET_SAVE'); names[p[0]] = p.slice(1, 21); pinfo.mask |= 1 << p[0]; pinfo.current = p[0]; return ack();
+      case 0x0106: window.__mock.sets.push('PRESET_LOAD'); pinfo.current = p[0]; return ack();
+      case 0x0e02: return frame(0xe02, [4, ...booster.flatMap((v) => u16(v & 0xffff))]);
+      case 0x0f01: window.__mock.sets.push('BOOSTER'); booster[p[0]] = s16v(p, 1); return ack();
+      case 0x0402: return frame(0x402, [0, OUT, ...delays.flat(), 0, 8, 2, 0, 0, 0x44, 0, 0x20, 2, 0]); // con los 10 bytes de basura del equipo real
+      case 0x0501: window.__mock.sets.push('DELAY_SET'); delays[p[1]] = p.slice(2, 5); return ack();
+      case 0x0703: window.__mock.sets.push('EQ_BYPASS'); for (let i = 0; i < p[2]; i++) eq[p[1]][i][7] = p[3 + i]; return ack();
+      case 0x1701: window.__mock.sets.push('INSRC'); insrc = p.slice(0, 2); return ack();
+      case 0x1c01: window.__mock.sets.push('ATTEN'); atten = p[0]; return ack();
+      case 0x1901: window.__mock.sets.push('MIX'); mix[p[0]] = p.slice(2, 2 + p[1]); return ack();
+      case 0x1501: window.__mock.sets.push('NOISEGATE'); ngate = p.slice(0, 3); return ack();
+      case 0x1301: window.__mock.sets.push('REMOUT'); remote = p.slice(0, 4); return ack();
       case 0x0403: return frame(0x403, [0, 0, ...u16(56), ...u16(109), 0]);
-      case 0x1b01: return frame(0x1b01, [3]);
+      case 0x1b01: return frame(0x1b01, [atten]);
       case 0x0602: return frame(0x602, [0, p[1], BANDS, 0, ...eq[p[1]].flat()]);
       case 0x0701: window.__mock.sets.push('EQ_SET'); eq[p[1]][p[2]] = p.slice(4, 12); return ack();
       case 0x0702: window.__mock.sets.push('EQ_MULTI_SET'); for (let i = 0; i < p[2]; i++) eq[p[1]][i] = p.slice(4 + i * 8, 12 + i * 8); return ack();
@@ -37,12 +55,12 @@ const mock = () => {
       case 0x0901: hpf[p[1]] = p.slice(2, 6); return ack();
       case 0x0b01: lpf[p[1]] = p.slice(2, 6); return ack();
       case 0x1101: master = p.slice(0, 4); return ack();
-      case 0x1601: return frame(0x1601, [1, 3]);
+      case 0x1601: return frame(0x1601, insrc);
       case 0x1001: return frame(0x1001, master);
-      case 0x1802: return frame(0x1802, [OUT, ...Array.from({ length: OUT }, (_, i) => [14, ...Array.from({ length: 14 }, (_, j) => (j === i % 2 ? 100 : 0))]).flat()]);
-      case 0x1401: return frame(0x1401, [...u16(-120 & 0xffff), 1]);
+      case 0x1802: return frame(0x1802, [OUT, ...mix.flatMap((g) => [g.length, ...g])]);
+      case 0x1401: return frame(0x1401, ngate);
       case 0x0c02: return frame(0xc02, [OUT, ...Array.from({ length: OUT }, (_, i) => [i < 8 ? (i >> 2) : 3, (i % 2) + 1, i >= 8 ? 8 : 4]).flat()]);
-      case 0x1201: return frame(0x1201, [...u16(1), ...u16(1)]);
+      case 0x1201: return frame(0x1201, remote);
       case 0x0002: return frame(2, []);
       default: return ack();
     }
@@ -91,7 +109,7 @@ const mock = () => {
   const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] });
   const page = await browser.newPage({ viewport: { width: 1300, height: 1000 } });
   const errors = [];
-  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('pageerror', (e) => errors.push(e.message + ' @ ' + (e.stack || '').split('\n').slice(1, 4).join(' / ')));
   page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
   await page.addInitScript(mock);
   await page.addInitScript(() => {
@@ -109,10 +127,15 @@ const mock = () => {
   await page.click('#btn-connect');
   await page.waitForFunction(() => document.querySelector('#summary').textContent.includes('AK810'), null, { timeout: 15000 });
   await page.waitForFunction(() => document.querySelector('#log').textContent.includes('Lectura completa'), null, { timeout: 60000 });
+  const early = await page.evaluate(() => ({ retry: document.querySelector('#log').textContent.includes('reintento 1'), full: document.querySelector('#log').textContent.includes('0 sin respuesta') }));
   page.on('dialog', (d) => d.accept());
   const tab = (t) => page.click(`.tabbar [data-tab="${t}"]`);
   // Escribe en el número de un control (aunque su pestaña esté oculta) y lo confirma
-  const typeNum = (key, text) => page.$eval(`[data-num="${key}"]`, (el, t) => { el.value = t; el.dispatchEvent(new Event('change', { bubbles: true })); }, text);
+  // (se busca y se cambia en un solo paso: la página puede redibujarse entre medias)
+  const typeNum = async (key, text) => {
+    await page.waitForSelector(`[data-num="${key}"]`, { state: 'attached' });
+    await page.evaluate(([k, t]) => { const el = document.querySelector(`[data-num="${k}"]`); el.value = t; el.dispatchEvent(new Event('change', { bubbles: true })); }, [key, text]);
+  };
   const sliderVal = (key) => page.$eval(`.slider[data-k="${key}"]`, (el) => el.getAttribute('aria-valuenow'));
   const logHas = (t, timeout = 15000) => page.waitForFunction((x) => document.querySelector('#log').textContent.includes(x), t, { timeout });
   await tab('set'); await page.click('#adv > summary');
@@ -280,15 +303,125 @@ const mock = () => {
   await page.waitForFunction(() => document.querySelector('#log').textContent.includes('corrección aplicada'), null, { timeout: 10000 });
   await page.waitForFunction((n) => window.__mock.sets.length > n, setsBefore, { timeout: 15000 });
   console.log('Auto-EQ aplicado:', (await page.evaluate(() => [...document.querySelectorAll('.log-row')].map((r) => r.innerText).filter((t) => t.includes('Auto-EQ')).join(' | '))).slice(0, 400));
+  // ======================= Funciones nuevas =======================
+  const m = (expr) => page.evaluate(expr);
+  const gainOf = (ch) => m(`((window.__mock.gains[${ch}][0] | (window.__mock.gains[${ch}][1] << 8)) << 16 >> 16) / 100`);
+  const waitM = (fn, arg, ms = 15000) => page.waitForFunction(fn, arg, { timeout: ms }).catch(async (e) => {
+    console.log('ÚLTIMO REGISTRO:\n' + (await page.evaluate(() => [...document.querySelectorAll('.log-row')].slice(-12).map((r) => r.innerText.replace(/\s+/g, ' ').slice(0, 160)).join('\n'))), '\nERRORES:', errors);
+    throw e;
+  });
+  // Ayuda (?)
+  await tab('home');
+  await page.click('[data-help="master"]');
+  const helpT = await page.$eval('#help', (el) => !el.hidden && document.querySelector('#help-title').textContent);
+  await page.click('#help-ok');
+  if (helpT !== 'Volumen maestro' || !(await page.$eval('#help', (el) => el.hidden))) errors.push('La ayuda (?) no se abrió/cerró');
+  console.log('Ayuda:', helpT, '· textos:', await page.$$eval('[data-help]', (b) => b.length), 'botones en Inicio');
+  // Subwoofer: las salidas 9 y 10 se mueven juntas
+  await typeNum('sub', '-10');
+  await waitM(() => [8, 9].every((c) => ((window.__mock.gains[c][0] | (window.__mock.gains[c][1] << 8)) << 16 >> 16) === -1000));
+  console.log('Subwoofer -10 dB: salidas 9 y 10 =', await gainOf(8), await gainOf(9), '· salida 1 =', await gainOf(0));
+  // Tono rápido (booster)
+  await typeNum('boost:0', '4');
+  await waitM(() => window.__mock.booster[0] === 4);
+  // Comparar con/sin EQ
+  await page.click('[data-ab="off"]');
+  await logHas('el DSP acepta desactivar el EQ');
+  await waitM(() => window.__mock.eq.every((ch) => ch.every((b) => b[7] === 1)));
+  await tab('eq');
+  if (!(await page.$eval('#eq-flat', (b) => b.disabled))) errors.push('Con "Sin EQ" el editor debería quedar bloqueado');
+  await page.click('#eq [data-ab="on"]');
+  await waitM(() => window.__mock.eq.every((ch) => ch.every((b) => b[7] === 0)));
+  console.log('Comparar con/sin EQ: OK (bypass en las 31 bandas de las 10 salidas)');
+  // EQ paramétrico: banda de 1 kHz en la vista general -> frecuencia y Q en todas las salidas
+  await page.selectOption('#eq-view', 'general');
+  const box2 = await page.$eval('#eq-svg', (el) => { el.scrollIntoView(); const r = el.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; });
+  await page.mouse.click(box2.x + (40 + (17 * (640 - 40 - 14)) / 30) * (box2.w / 640), box2.y + 100 * (box2.h / 360));
+  await page.waitForSelector('#eq-fc');
+  await page.fill('#eq-fc', '1100'); await page.press('#eq-fc', 'Enter');
+  await waitM(() => window.__mock.eq.every((ch) => (ch[17][0] | (ch[17][1] << 8)) === 1100));
+  await typeNum('eqq', '2');
+  await waitM(() => window.__mock.eq.every((ch) => (ch[17][4] | (ch[17][5] << 8)) === 200));
+  await page.click('#eq-param-reset');
+  await waitM(() => window.__mock.eq.every((ch) => (ch[17][0] | (ch[17][1] << 8)) === 1000 && (ch[17][4] | (ch[17][5] << 8)) === 432));
+  console.log('EQ paramétrico: 1 kHz → 1100 Hz, Q 2 y restablecer: OK');
+  // Enlace izquierda/derecha: la ganancia de la salida 1 se copia a la 2
+  await tab('out');
+  await page.check('#opt-link');
+  await typeNum('gain:0', '-2');
+  await waitM(() => [0, 1].every((c) => ((window.__mock.gains[c][0] | (window.__mock.gains[c][1] << 8)) << 16 >> 16) === -200));
+  console.log('Enlace I/D: salidas 1 y 2 =', await gainOf(0), await gainOf(1));
+  // Retardo por salida y calculadora de distancias
+  await typeNum('delay:4', '1,5');
+  await waitM(() => (window.__mock.delays[4][0] | (window.__mock.delays[4][1] << 8)) === 150);
+  await page.click('#calc > summary');
+  await page.fill('[data-dist="0"]', '100');
+  await page.fill('[data-dist="1"]', '134,3');
+  await page.click('#calc-go');
+  await waitM(() => (window.__mock.delays[0][0] | (window.__mock.delays[0][1] << 8)) === 100 && window.__mock.delays[0][2] === 0);
+  console.log('Retardos: salida 5 = 1,5 ms; calculadora (100 cm / 134,3 cm) → salida 1 = 1 ms');
+  // Solo de la salida 9 (con su pareja 10): las demás se silencian y luego se restauran
+  await page.click('[data-solo="8"]');
+  await waitM(() => window.__mock.gains.every((g, c) => (c >= 8 ? g[2] === 0 || c === 9 : g[2] === 1)), null, 30000);
+  await page.click('[data-solo="8"]');
+  await waitM(() => window.__mock.gains.slice(0, 8).every((g) => g[2] === 0), null, 30000);
+  console.log('Solo salida 9+10 y restaurar: OK');
+  // Tonos de prueba
+  await page.click('#tones > summary');
+  await page.selectOption('#tone-kind', 'bass');
+  await page.click('#tone-play');
+  const playing = await page.$eval('#tone-play', (b) => b.textContent);
+  await page.click('#tone-play');
+  if (!playing.includes('Detener')) errors.push('El tono de prueba no empezó');
+  // Memorias del DSP: guardar en la 4, usarla al encender y cargar la 1
+  await tab('set');
+  await page.click('[data-mem-save="3"]');
+  await waitM(() => new TextDecoder().decode(new Uint8Array(window.__mock.names[3])).startsWith('Prueba'));
+  await page.click('[data-mem-start="3"]');
+  await logHas('el DSP arrancará con la memoria 4');
+  const nReads = await m(() => (document.querySelector('#log').textContent.match(/Lectura completa/g) || []).length);
+  await page.click('[data-mem-load="0"]');
+  await waitM((n) => (document.querySelector('#log').textContent.match(/Lectura completa/g) || []).length > n, nReads, 90000);
+  const memTxt = await page.$eval('#dspmem', (el) => el.innerText.replace(/\s+/g, ' ').slice(0, 160));
+  console.log('Memorias:', memTxt);
+  if (await m(() => window.__mock.pinfo.current) !== 0) errors.push('No se cargó la memoria 1');
+  // Entrada, atenuación, puerta de ruido, mezclador y remote
+  await page.selectOption('#in-main', '2');
+  await waitM(() => window.__mock.insrc[0] === 2);
+  await typeNum('atten', '5');
+  await waitM(() => window.__mock.atten === 5);
+  await page.check('#ng-on');
+  await waitM(() => window.__mock.ngate[2] === 0);
+  await typeNum('ngate', '-80');
+  await waitM(() => (((window.__mock.ngate[0] | (window.__mock.ngate[1] << 8)) << 16) >> 16) === -80);
+  await page.click('#mixer > summary');
+  await typeNum('mix:0:1', '50');
+  await waitM(() => window.__mock.mix[0][1] === 50 && window.__mock.mix[0][0] === 100);
+  await page.fill('#rem-on', '3000'); await page.press('#rem-on', 'Tab');
+  await waitM(() => (window.__mock.remote[0] | (window.__mock.remote[1] << 8)) === 3000);
+  console.log('Entrada AUX, atenuación 5, puerta −80 dB, mezcla 50 %, remote 3000: OK');
+  // Capturas a ancho de iPhone
+  await page.setViewportSize({ width: 390, height: 844 });
+  for (const t of ['home', 'eq', 'out', 'set']) {
+    await tab(t); await page.waitForTimeout(300);
+    await page.screenshot({ path: path.resolve(__dirname, `../dist/iphone-${t}.png`), fullPage: true });
+  }
+  await tab('home');
+  await page.click('[data-help="sub"]');
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: path.resolve(__dirname, '../dist/iphone-ayuda.png') });
+  await page.click('#help-ok');
+  const wide = await m(() => document.documentElement.scrollWidth);
+  if (wide > 390) errors.push(`La página es más ancha que el teléfono: ${wide}px`);
+  await page.setViewportSize({ width: 1300, height: 1000 });
   await page.screenshot({ path: path.resolve(__dirname, '../dist/captura-eq.png'), fullPage: true });
   if (ctl.vol !== '-11.5' || ctl.lpf9 !== '63' || ctl.hpf3 !== '3000' || ctl.hpf1on) errors.push('El estado releído no coincide con lo escrito');
   const res = await page.evaluate(() => ({
     summary: document.querySelector('#summary').innerText,
     state: document.querySelector('#state').innerText.slice(0, 1500),
     lastLog: [...document.querySelectorAll('.log-row')].slice(-1)[0].innerText,
-    retry: document.querySelector('#log').textContent.includes('reintento 1'),
-    full: document.querySelector('#log').textContent.includes('0 sin respuesta'),
   }));
+  res.retry = early.retry; res.full = early.full;
   console.log(res.summary, '\n---\n', res.state, '\n---\n', res.lastLog, '\nreintento visto:', res.retry);
   await page.screenshot({ path: path.resolve(__dirname, '../dist/captura-simulador.png'), fullPage: true });
   console.log('Errores de página:', errors.length ? errors : 'ninguno');

@@ -36,4 +36,15 @@ assert.throws(() => parseFrame(bad), /Checksum/);
 // Info del equipo
 const info = decode[CMD.DEV_INFO_GET](Uint8Array.from([0x01, 0xf1, 0x00, 1, 2, 3, 23, 5, 9]));
 assert.deepEqual(info, { proId: 0xf101, seq: 0, firmware: '1.2.3', date: '2023-5-9' });
+// Comandos nuevos: formato de payload
+const pl = (f) => toHex(f.slice(8, f.length - 2));
+assert.equal(pl(cmd.delaySet(P, 3, { ms: 2.92 })), '00 03 24 01 00');
+assert.equal(pl(cmd.eqBypassSet(P, 1, 3, true)), '00 01 03 01 01 01');
+assert.equal(pl(cmd.presetStartupSet(P, 4)), '04');
+assert.equal(pl(cmd.presetSave(P, 1, 'Ruta')).split(' ').length, 21);
+assert.equal(pl(cmd.boosterSet(P, 0, -3)), '00 fd ff');
+assert.equal(pl(cmd.mixSet(P, 2, [100, 0, 50])), '02 03 64 00 32');
+assert.equal(pl(cmd.noiseGateSet(P, { thd: -90, bypass: false })), 'a6 ff 00');
+assert.equal(pl(cmd.remoteDelaySet(P, { on: 5000, off: 20 })), '88 13 14 00');
+assert.equal(pl(cmd.inSrcSet(P, 6, 0)), '06 00');
 console.log('OK: todas las pruebas pasan');

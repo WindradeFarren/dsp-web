@@ -195,6 +195,8 @@ input[type=range].accent { --fill: var(--accent); }
 .sep { height: .5px; background: var(--sep); margin: 2px 0; }
 .kv { display: grid; grid-template-columns: 82px minmax(0, 1fr); gap: 10px; align-items: center; }
 .kv > span:first-child { color: var(--muted); font-size: 14px; }
+.kv.wide { grid-template-columns: minmax(0, 1fr) auto; margin: 4px 0; }
+.kv.wide > span:first-child { color: var(--text); font-size: 15px; }
 .gain-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: center; }
 .xo { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .xo input[type=number] { width: 92px; }
@@ -301,6 +303,38 @@ progress[hidden] { display: none; }
 .fine-type input { font-size: 20px; text-align: center; }
 .fine-type button { min-width: 56px; }
 #fine-ok { width: 100%; margin-top: 14px; padding: 14px 0; font-size: 18px; border-radius: 12px; }
+
+/* Ayuda (?) */
+button.help { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; min-width: 22px; padding: 0; margin: 0 0 0 6px;
+  border-radius: 50%; background: var(--panel3); color: var(--muted); font-size: 13px; font-weight: 700; line-height: 1; vertical-align: 2px; position: relative; }
+button.help::after { content: ""; position: absolute; inset: -10px; } /* zona táctil más grande */
+.help-sheet .help-body { font-size: 15px; line-height: 1.5; color: rgba(235, 235, 245, .85); max-height: 55vh; overflow: auto; }
+.help-sheet .help-body p { margin: 10px 0 0; }
+#help-ok { width: 100%; margin-top: 16px; padding: 14px 0; font-size: 17px; border-radius: 12px; }
+#help { z-index: 70; }
+
+/* Nuevas secciones */
+details.card > summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: 2px; }
+details.card > summary::-webkit-details-marker { display: none; }
+details.card > summary::after { content: "›"; margin-left: auto; color: var(--muted); font-size: 22px; line-height: 1; transition: transform .2s; }
+details.card[open] > summary::after { transform: rotate(90deg); }
+.calc-row { display: grid; grid-template-columns: minmax(0, 1fr) auto 78px; gap: 8px; align-items: center; padding: 6px 0; border-bottom: .5px solid var(--sep); }
+.calc-row small { display: block; }
+.calc-res { text-align: right; font-variant-numeric: tabular-nums; font-size: 14px; color: var(--muted); }
+.mem { padding: 10px 0; border-bottom: .5px solid var(--sep); display: grid; gap: 8px; }
+.mem:last-of-type { border-bottom: 0; }
+.mem-name { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+.mem.cur .mem-name b { color: var(--accent); }
+.pill { display: inline-block; font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 10px; background: var(--accent); color: #fff; margin-left: 6px; }
+.pill.gray { background: var(--panel3); color: var(--text); }
+.seg.ab button { padding: 6px 12px; }
+.seg.ab button[data-ab="off"].on { background: var(--warn); color: #000; }
+.warn-text { color: var(--warn); }
+button.solo { padding: 6px 12px; font-size: 14px; }
+#eq-param { margin-top: 10px; }
+#eq-param:empty { display: none; }
+#eq-param .ctl-top button { padding: 6px 10px; font-size: 13px; }
+#eq-fc { width: 70px; }
 </style>
 </head>
 <body>
@@ -349,6 +383,8 @@ progress[hidden] { display: none; }
 <!-- ============================ AJUSTES ============================ -->
 <main class="tab" id="tab-set" hidden>
   <div class="large-title"><h1>Ajustes</h1></div>
+  <div id="dspmem"></div>
+  <div id="inputs"></div>
   <div id="presets"></div>
   <div class="section-title">Equipo</div>
   <div class="group">
@@ -435,9 +471,19 @@ progress[hidden] { display: none; }
     <div class="fine-type">
       <button id="fine-sign" aria-label="Cambiar signo">±</button>
       <input type="text" id="fine-num" inputmode="decimal" enterkeyhint="done" autocomplete="off" aria-label="Escribir valor">
-      <span class="muted">dB</span>
+      <span class="muted" id="fine-unit">dB</span>
     </div>
     <button id="fine-ok" class="primary">OK</button>
+  </div>
+</div>
+
+<!-- Ayuda rápida (botones ?) -->
+<div class="sheet-back" id="help" hidden>
+  <div class="sheet help-sheet" role="dialog" aria-modal="true" aria-labelledby="help-title">
+    <div class="grabber"></div>
+    <div class="sheet-head"><b id="help-title">Ayuda</b></div>
+    <div class="help-body" id="help-body"></div>
+    <button id="help-ok" class="primary">Entendido</button>
   </div>
 </div>
 

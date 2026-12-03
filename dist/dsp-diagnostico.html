@@ -195,6 +195,8 @@ input[type=range].accent { --fill: var(--accent); }
 .sep { height: .5px; background: var(--sep); margin: 2px 0; }
 .kv { display: grid; grid-template-columns: 82px minmax(0, 1fr); gap: 10px; align-items: center; }
 .kv > span:first-child { color: var(--muted); font-size: 14px; }
+.kv.wide { grid-template-columns: minmax(0, 1fr) auto; margin: 4px 0; }
+.kv.wide > span:first-child { color: var(--text); font-size: 15px; }
 .gain-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: center; }
 .xo { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .xo input[type=number] { width: 92px; }
@@ -301,6 +303,38 @@ progress[hidden] { display: none; }
 .fine-type input { font-size: 20px; text-align: center; }
 .fine-type button { min-width: 56px; }
 #fine-ok { width: 100%; margin-top: 14px; padding: 14px 0; font-size: 18px; border-radius: 12px; }
+
+/* Ayuda (?) */
+button.help { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; min-width: 22px; padding: 0; margin: 0 0 0 6px;
+  border-radius: 50%; background: var(--panel3); color: var(--muted); font-size: 13px; font-weight: 700; line-height: 1; vertical-align: 2px; position: relative; }
+button.help::after { content: ""; position: absolute; inset: -10px; } /* zona táctil más grande */
+.help-sheet .help-body { font-size: 15px; line-height: 1.5; color: rgba(235, 235, 245, .85); max-height: 55vh; overflow: auto; }
+.help-sheet .help-body p { margin: 10px 0 0; }
+#help-ok { width: 100%; margin-top: 16px; padding: 14px 0; font-size: 17px; border-radius: 12px; }
+#help { z-index: 70; }
+
+/* Nuevas secciones */
+details.card > summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: 2px; }
+details.card > summary::-webkit-details-marker { display: none; }
+details.card > summary::after { content: "›"; margin-left: auto; color: var(--muted); font-size: 22px; line-height: 1; transition: transform .2s; }
+details.card[open] > summary::after { transform: rotate(90deg); }
+.calc-row { display: grid; grid-template-columns: minmax(0, 1fr) auto 78px; gap: 8px; align-items: center; padding: 6px 0; border-bottom: .5px solid var(--sep); }
+.calc-row small { display: block; }
+.calc-res { text-align: right; font-variant-numeric: tabular-nums; font-size: 14px; color: var(--muted); }
+.mem { padding: 10px 0; border-bottom: .5px solid var(--sep); display: grid; gap: 8px; }
+.mem:last-of-type { border-bottom: 0; }
+.mem-name { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+.mem.cur .mem-name b { color: var(--accent); }
+.pill { display: inline-block; font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 10px; background: var(--accent); color: #fff; margin-left: 6px; }
+.pill.gray { background: var(--panel3); color: var(--text); }
+.seg.ab button { padding: 6px 12px; }
+.seg.ab button[data-ab="off"].on { background: var(--warn); color: #000; }
+.warn-text { color: var(--warn); }
+button.solo { padding: 6px 12px; font-size: 14px; }
+#eq-param { margin-top: 10px; }
+#eq-param:empty { display: none; }
+#eq-param .ctl-top button { padding: 6px 10px; font-size: 13px; }
+#eq-fc { width: 70px; }
 </style>
 </head>
 <body>
@@ -349,6 +383,8 @@ progress[hidden] { display: none; }
 <!-- ============================ AJUSTES ============================ -->
 <main class="tab" id="tab-set" hidden>
   <div class="large-title"><h1>Ajustes</h1></div>
+  <div id="dspmem"></div>
+  <div id="inputs"></div>
   <div id="presets"></div>
   <div class="section-title">Equipo</div>
   <div class="group">
@@ -435,9 +471,19 @@ progress[hidden] { display: none; }
     <div class="fine-type">
       <button id="fine-sign" aria-label="Cambiar signo">±</button>
       <input type="text" id="fine-num" inputmode="decimal" enterkeyhint="done" autocomplete="off" aria-label="Escribir valor">
-      <span class="muted">dB</span>
+      <span class="muted" id="fine-unit">dB</span>
     </div>
     <button id="fine-ok" class="primary">OK</button>
+  </div>
+</div>
+
+<!-- Ayuda rápida (botones ?) -->
+<div class="sheet-back" id="help" hidden>
+  <div class="sheet help-sheet" role="dialog" aria-modal="true" aria-labelledby="help-title">
+    <div class="grabber"></div>
+    <div class="sheet-head"><b id="help-title">Ayuda</b></div>
+    <div class="help-body" id="help-body"></div>
+    <button id="help-ok" class="primary">Entendido</button>
   </div>
 </div>
 
@@ -604,6 +650,8 @@ const cmd = {
     return buildFrame(a, CMD.PRESET_SAVE, [idx, ...bytes]);
   },
   presetDelete: (a, idx) => buildFrame(a, CMD.PRESET_DEL, [idx]),
+  // Preset con el que arranca el equipo (🔶 deducido: PRESET_INFO_SET con un solo byte).
+  presetStartupSet: (a, idx) => buildFrame(a, CMD.PRESET_INFO_SET, [idx]),
 
   masterVolGet: (a) => buildFrame(a, CMD.MASTERVOL_GET),
   masterVolSet: (a, { gainDb, mute = false, phase = 0 }) =>
@@ -631,6 +679,8 @@ const cmd = {
       ...bands.flatMap((b) => [...u16(b.fc), ...db100(b.gainDb), ...u16(Math.round(b.q * 100)), b.type || 0, b.bypass ? 1 : 0]),
     ]),
   eqReset: (a, ch) => buildFrame(a, CMD.EQ_RESET, [GROUP_OUT, ch]),
+  // Bypass de todas las bandas de una salida: G, ch, n, n × bypass.
+  eqBypassSet: (a, ch, n, bypass) => buildFrame(a, CMD.EQ_BYPASS_SET, [GROUP_OUT, ch, n, ...Array(n).fill(bypass ? 1 : 0)]),
 
   hpfMultiGet: (a, outCount) => buildFrame(a, CMD.HPF_MULTI_GET, [GROUP_OUT, outCount]),
   lpfMultiGet: (a, outCount) => buildFrame(a, CMD.LPF_MULTI_GET, [GROUP_OUT, outCount]),
@@ -1088,8 +1138,76 @@ function averageDb(list) {
   return list[0].map((_, i) => list.reduce((s, m) => s + m[i], 0) / list.length);
 }
 
+// Lógica sin DOM de la alineación temporal y del enlace izquierda/derecha.
+
+// Velocidad del sonido a unos 20 °C: 343 m/s = 34,3 cm por milisegundo.
+const SOUND_CM_PER_MS = 34.3;
+// Retardo máximo que ofrece la web (el DSP admite más, pero 20 ms ya son casi 7 m).
+const DELAY_MAX = 20;
+
+const msToCm = (ms) => Math.round(ms * SOUND_CM_PER_MS);
+const cmToMs = (cm) => Math.round((cm / SOUND_CM_PER_MS) * 100) / 100;
+
+// Distancias (cm) de cada parlante a la cabeza del oyente → retardo de cada salida (ms).
+// El parlante más lejano queda en 0 y los más cercanos se retrasan para que el sonido
+// de todos llegue a la vez.
+function delaysFromDistances(dist) {
+  const entries = Object.entries(dist).filter(([, d]) => Number.isFinite(d) && d > 0);
+  if (!entries.length) return {};
+  const far = Math.max(...entries.map(([, d]) => d));
+  return Object.fromEntries(entries.map(([ch, d]) => [ch, Math.min(DELAY_MAX, cmToMs(far - d))]));
+}
+
+// Pares izquierda/derecha: misma posición (site) y mismo tipo de parlante, lado 1 (izq.) y 2 (der.).
+// outModes: [{ ch, site, side, spk }] tal como lo da el DSP; typeOf(ch) → tipo en la web.
+function pairOutputs(outModes, typeOf) {
+  const pairs = {};
+  if (!Array.isArray(outModes)) return pairs;
+  for (const l of outModes) {
+    if (l.side !== 1 || typeOf(l.ch) === 'none' || pairs[l.ch] != null) continue;
+    const r = outModes.find((o) => o.side === 2 && o.site === l.site && typeOf(o.ch) === typeOf(l.ch) && pairs[o.ch] == null);
+    if (r) { pairs[l.ch] = r.ch; pairs[r.ch] = l.ch; }
+  }
+  return pairs;
+}
+
+// Textos de ayuda rápida: se abren con los botones (?) de cada opción.
+// t = título, b = explicación (HTML sencillo).
+const HELP = {
+  master: { t: 'Volumen maestro', b: '<p>Sube o baja todas las salidas a la vez, dentro del DSP. No cambia el equilibrio entre parlantes.</p><p>Lo normal es dejarlo fijo (por ejemplo en 0 dB) y usar el volumen del estéreo. Bájalo antes de hacer cambios grandes de filtros.</p>' },
+  sub: { t: 'Nivel del subwoofer', b: '<p>Sube o baja juntas todas las salidas marcadas como <b>Subwoofer</b> (en tu equipo, las salidas 9 y 10), manteniendo la diferencia que haya entre ellas.</p><p>Es lo mismo que cambiar su ganancia en la pestaña Salidas, pero más a mano para ajustar el bajo según la canción.</p>' },
+  gainmode: { t: 'Ajuste de todas las salidas', b: '<p><b>Sumar</b>: añade el mismo valor a la ganancia de cada salida en uso. Suben o bajan todas juntas y se conserva la diferencia entre ellas.</p><p><b>Igualar</b>: pone todas las salidas en uso exactamente en el valor elegido (se pierden las diferencias).</p><p>Las salidas marcadas como "Sin usar" no se tocan.</p>' },
+  booster: { t: 'Tono rápido (booster)', b: '<p>Cuatro controles de tono del propio DSP, de −6 a +6 dB, en pasos de 1 dB: graves, medios, agudos y subwoofer.</p><p>Se aplican además del ecualizador. Son útiles para retoques rápidos sin tocar la curva de EQ.</p><p>🔶 El orden de las bandas se dedujo de la app original; si al mover "Graves" cambian los agudos, avísame.</p>' },
+  ab: { t: 'Comparar con y sin EQ', b: '<p>Desactiva momentáneamente el ecualizador de todas las salidas para comparar cómo suena sin él. Vuelve a pulsar <b>Con EQ</b> para recuperarlo.</p><p>No borra nada: tus curvas siguen guardadas. Mientras está "Sin EQ" no se puede editar la curva.</p><p>Los filtros de paso alto/bajo, la ganancia y el retardo siguen activos.</p>' },
+  eqview: { t: 'Qué ecualizar', b: '<p><b>General</b>: una sola curva que se aplica a todas las salidas, cada una solo en las frecuencias de su tipo de parlante (por ejemplo, a un tweeter no le llegan los cambios de 60 Hz).</p><p><b>Salida N</b>: ajuste propio de una salida, que se suma al general. Sirve para corregir un parlante concreto.</p>' },
+  eqmode: { t: 'Modo de arrastre', b: '<p><b>Cuerda</b>: al arrastrar un punto, los vecinos lo acompañan suavemente (curvas naturales). El ancho decide cuántos vecinos se mueven.</p><p><b>Una banda</b>: solo se mueve el punto que tocas.</p>' },
+  eqparam: { t: 'Frecuencia y Q de la banda', b: '<p>Cada una de las 31 bandas del DSP es un filtro que puedes mover:</p><p><b>Frecuencia</b>: el centro del filtro. Muévelo para apuntar exactamente a un pico o un hueco.</p><p><b>Q</b>: el ancho. Q alto (8–15) = filtro estrecho, para corregir un pico concreto; Q bajo (0,5–2) = cambio amplio y suave.</p><p>En la vista General el cambio se aplica a esa banda en todas las salidas. "Restablecer" vuelve a la frecuencia y Q de fábrica.</p>' },
+  eqpresets: { t: 'Mis ecualizaciones', b: '<p>Curvas del EQ general guardadas con nombre en este teléfono, sin límite de cantidad.</p><p>Puedes importar archivos de Equalizer APO, REW, AutoEq (GraphicEQ o paramétrico) o CSV, y exportar en formato GraphicEQ para compartir.</p>' },
+  autoeq: { t: 'Ecualización automática', b: '<p>Mide con el micrófono cómo suena el auto con ruido rosa y propone una curva para acercarse a la curva objetivo.</p><p>Es una ayuda para empezar: revisa la propuesta antes de aplicarla y ajusta a oído.</p>' },
+  link: { t: 'Enlazar izquierda y derecha', b: '<p>Une cada parlante izquierdo con su pareja derecha (mismo lugar y mismo tipo; por ejemplo, tweeter izq. con tweeter der.).</p><p>Con el enlace activo, al cambiar en una de las dos la <b>ganancia, el silencio, los filtros, el tipo de parlante o su EQ propio</b>, la otra queda igual.</p><p>No se enlazan la fase ni el retardo, porque normalmente deben ser distintos en cada lado.</p>' },
+  delay: { t: 'Retardo (alineación temporal)', b: '<p>Retrasa el sonido de esta salida unos milisegundos. En un auto el oyente está más cerca de los parlantes de su lado y su sonido llega antes; retrasándolos, todo llega a la vez y la imagen se centra delante.</p><p>1 ms ≈ 34 cm de distancia. Usa la calculadora de "Alineación temporal" para obtener los valores a partir de las distancias.</p>' },
+  delaycalc: { t: 'Calculadora de alineación', b: '<p>1. Siéntate en tu posición y mide con una cinta la distancia desde el centro de tu cabeza (entre las orejas) hasta cada parlante, en centímetros.</p><p>2. Escríbelas y pulsa <b>Calcular y aplicar</b>: el parlante más lejano queda sin retardo y los demás se retrasan lo necesario.</p><p>Deja en blanco las salidas que no quieras tocar. Después puedes afinar a oído cada retardo.</p>' },
+  tones: { t: 'Tonos de prueba', b: '<p>Genera sonidos de prueba en el teléfono. Para que salgan por los parlantes del auto, el teléfono tiene que estar reproduciendo por el estéreo (Bluetooth o cable).</p><p><b>Ruido rosa</b>: para comparar niveles entre parlantes. <b>Graves (ruido 40–120 Hz)</b>: para comprobar la fase del subwoofer y de los medio-graves. <b>Barrido</b>: recorre de 20 Hz a 20 kHz para encontrar ruidos o resonancias. <b>Tono fijo</b>: una sola frecuencia.</p><p>Empieza con el volumen del estéreo bajo.</p>' },
+  solo: { t: 'Escuchar solo esta salida', b: '<p>Silencia temporalmente las demás salidas para oír solo esta (y su pareja si el enlace izquierda/derecha está activo). Vuelve a pulsar para recuperar todas.</p><p><b>Prueba de fase</b>: con "Graves" sonando y dos parlantes juntos (por ejemplo, el sub y los medio-graves), activa y desactiva "Invertir fase" en uno de ellos: la opción correcta es la que suena con <b>más bajo</b>.</p><p>Si cierras la web con una salida en solo, al volver te ofrecerá restaurar.</p>' },
+  gain: { t: 'Ganancia de la salida', b: '<p>Nivel de esta salida respecto a las demás. Sirve para equilibrar parlantes (por ejemplo, bajar un tweeter que suena demasiado fuerte).</p><p>El DSP admite de −60 a +6 dB. Subir por encima de 0 dB puede saturar; es mejor bajar los que sobran.</p>' },
+  phase: { t: 'Invertir fase', b: '<p>Invierte la polaridad de la salida (como cruzar sus cables + y −).</p><p>Si dos parlantes que reproducen las mismas frecuencias están en fase contraria, se anulan y se pierde bajo. Usa "Tonos de prueba" → "Graves" y deja la opción que suene con más bajo.</p>' },
+  spktype: { t: 'Tipo de parlante', b: '<p>Indica qué parlante está conectado a la salida. Con esto la web:</p><p>• propone filtros de paso alto/bajo adecuados,<br>• aplica el EQ general solo en sus frecuencias,<br>• y avisa si un tweeter queda sin protección.</p><p>"Sin usar" excluye la salida de los ajustes comunes.</p>' },
+  hpf: { t: 'Paso alto', b: '<p>Deja pasar solo las frecuencias <b>por encima</b> de la elegida. Protege a los parlantes pequeños de los graves que no pueden reproducir.</p><p>Tweeter: 2,5–4 kHz. Medio-grave de puerta: 60–100 Hz. Subwoofer: 20–30 Hz (filtro subsónico).</p><p>La pendiente (dB/oct) dice lo brusco que es el corte; Linkwitz-Riley 24 es la más usada.</p>' },
+  lpf: { t: 'Paso bajo', b: '<p>Deja pasar solo las frecuencias <b>por debajo</b> de la elegida.</p><p>Subwoofer: 60–90 Hz. Medio-grave sin tweeter al lado: libre; con tweeter: cerca de donde empieza el paso alto del tweeter.</p>' },
+  dspmem: { t: 'Memorias del DSP', b: '<p>El DSP guarda hasta 8 configuraciones completas dentro del propio equipo (todo: EQ, filtros, ganancias, retardos, mezcla).</p><p><b>Cargar</b>: cambia a esa memoria. <b>Guardar aquí</b>: copia en ella la configuración que suena ahora, con el nombre que elijas. <b>Arranque</b>: la memoria que usa al encender.</p><p>Son distintas de "Mis ajustes", que se guardan en este teléfono.</p>' },
+  slots: { t: 'Mis ajustes', b: '<p>Copias de la configuración (EQ, filtros y ganancias) guardadas en este teléfono. Puedes exportarlas a un archivo para tener respaldo o compartirlas.</p><p>Para guardar dentro del DSP usa "Memorias del DSP" en Ajustes.</p>' },
+  insrc: { t: 'Fuente principal', b: '<p>La entrada de audio que usa el DSP: alto nivel (cables de parlantes del estéreo), AUX, Bluetooth propio del DSP, reproductor USB u óptica S/PDIF.</p><p>Si cambias a una fuente sin señal, se dejará de oír.</p>' },
+  mixsrc: { t: 'Fuente de mezcla', b: '<p>Una segunda entrada que se suma a la principal (por ejemplo, para oír el navegador del teléfono por Bluetooth mientras suena el estéreo). OFF = sin mezcla.</p>' },
+  atten: { t: 'Atenuación de la fuente', b: '<p>Reduce el nivel de la fuente principal antes de procesarla, para evitar saturar la entrada si el estéreo entrega mucha señal.</p><p>🔶 La unidad exacta no está confirmada; sube de a poco y escucha.</p>' },
+  mixer: { t: 'Mezclador', b: '<p>Qué canales de entrada llegan a cada salida, en porcentaje. Normalmente las salidas izquierdas reciben la entrada izquierda al 100 % y las derechas la derecha.</p><p>El subwoofer suele recibir izquierda y derecha. No lo cambies si no sabes para qué: una salida con todo en 0 % queda muda.</p>' },
+  noisegate: { t: 'Puerta de ruido', b: '<p>Silencia la salida cuando la señal de entrada es más débil que el umbral, para quitar zumbidos o soplido en los silencios.</p><p>Umbral muy alto (cerca de 0) puede cortar los pasajes suaves de la música. −90 dB es un valor prudente.</p>' },
+  remote: { t: 'Retardo del remote', b: '<p>Tiempo que espera el DSP para encender (y apagar) la salida "remote" que enciende los amplificadores. Evita el "plop" al arrancar o apagar el auto.</p><p>🔶 Unidad probable: milisegundos.</p>' },
+};
+
 // Herramienta de diagnóstico y control BLE para el DSP LD8A10P.
 // Se empaqueta en un único HTML con build.mjs (las líneas import/export se eliminan).
+
+
 
 
 
@@ -1356,6 +1474,8 @@ async function readAll() {
   log(fail ? 'WARN' : 'OK', `Lectura completa: ${ok} respuestas, ${fail} sin respuesta.`);
   initEqLayers();
   initGainLayer();
+  LINK.on = !!lsGet('link', false);
+  initAb();
   renderAll(); renderUI(); renderEq();
 }
 
@@ -1441,6 +1561,7 @@ function targetGains(ch) {
 // ---------------------------------------------------------------------------
 function queueEqSync(chs) {
   chs.forEach((ch) => EQ.dirty.add(ch));
+  if (AB.off) { setEqStatus('EQ desactivado para comparar: los cambios se enviarán al volver a "Con EQ".'); return; }
   if (!EQ.syncing) syncEq().catch((e) => log('ERR', `EQ: ${e.message}`));
 }
 async function syncEq() {
@@ -1540,7 +1661,8 @@ function drawEqGraph() {
     const inp = box.querySelector('.num');
     if (has && inp !== document.activeElement) inp.value = numText(layer[EQ.sel]);
   }
-  document.querySelectorAll('.eq-sel-row [data-needs-sel]').forEach((b) => { b.disabled = !has; });
+  document.querySelectorAll('.eq-sel-row [data-needs-sel]').forEach((b) => { b.disabled = !has || AB.off; });
+  renderEqParam();
 }
 
 function eqPointer(svg) {
@@ -1551,7 +1673,7 @@ function eqPointer(svg) {
   };
   svg.addEventListener('pointerdown', (ev) => {
     const { vis, x, lo, hi, ph } = eqGeom();
-    if (!vis.length) return;
+    if (!vis.length || AB.off) return;
     const p = toSvg(ev);
     let best = 0;
     vis.forEach((_, k) => { if (Math.abs(x(k) - p.x) < Math.abs(x(best) - p.x)) best = k; });
@@ -1584,7 +1706,11 @@ function eqPointer(svg) {
 
 // Guarda la capa editada y manda al DSP las salidas afectadas.
 function commitEqLayer() {
-  if (EQ.view === 'general') { lsSet('general', EQ.general); queueEqSync(eqChannels()); } else queueEqSync([EQ.view]);
+  if (EQ.view === 'general') { lsSet('general', EQ.general); queueEqSync(eqChannels()); } else {
+    const p = partnerOf(EQ.view);
+    if (p != null && EQ.own[p]) EQ.own[p] = EQ.own[EQ.view].slice();
+    queueEqSync(withPartner(EQ.view).filter((c) => S.state.eq?.[c]));
+  }
   drawEqGraph();
 }
 function nudgeSel(delta) {
@@ -1612,12 +1738,15 @@ function renderEq() {
     ...chs.map((ch) => `<option value="${ch}"${EQ.view === ch ? ' selected' : ''}>${esc(label(ch))}</option>`)].join('');
   const isGen = EQ.view === 'general';
   const range = !isGen && SPEAKER_TYPES[typeOf(EQ.view)].range;
+  const pv = !isGen ? partnerOf(EQ.view) : null;
   el.innerHTML = `
   <section class="card">
-    <select id="eq-view" aria-label="Qué ecualizar" style="width:100%">${views}</select>
+    <div class="row" style="justify-content:space-between;margin-bottom:10px"><span class="ctl-label">Comparar${helpBtn('ab')}</span>${abHtml()}</div>
+    ${AB.off ? '<p class="note warn-text">EQ desactivado para comparar. Pulsa "Con EQ" para volver a oírlo y editarlo.</p>' : ''}
+    <div class="row" style="flex-wrap:nowrap"><select id="eq-view" aria-label="Qué ecualizar" style="flex:1;min-width:0">${views}</select>${helpBtn('eqview')}</div>
     <p class="note">${isGen
       ? 'El EQ general se suma a cada salida, solo en las frecuencias que corresponden a su tipo de parlante.'
-      : `Ajuste propio de esta salida (línea roja), que se suma al general; la línea blanca discontinua es el resultado final. Solo se muestran las frecuencias de un ${esc(SPEAKER_TYPES[typeOf(EQ.view)].name.toLowerCase())}: ${fmtHz(range[0])} a ${fmtHz(range[1])}.`}</p>
+      : `Ajuste propio de esta salida (línea roja), que se suma al general; la línea blanca discontinua es el resultado final. Solo se muestran las frecuencias de un ${esc(SPEAKER_TYPES[typeOf(EQ.view)].name.toLowerCase())}: ${fmtHz(range[0])} a ${fmtHz(range[1])}.${pv != null ? ` <b>Enlazada con la salida ${pv + 1}</b>: los cambios se copian a ella.` : ''}`}</p>
     <svg id="eq-svg" viewBox="0 0 ${G.W} ${G.H}" role="img" aria-label="Curva de ecualización"></svg>
     <div class="eq-sel-row">
       <span class="freq" id="eq-sel-f"></span>
@@ -1627,9 +1756,10 @@ function renderEq() {
       <button id="eq-up" data-needs-sel aria-label="Subir 0,5 dB">+0,5</button>
       <button id="eq-zero" data-needs-sel>0 dB</button>
     </div>
+    <div id="eq-param"></div>
   </section>
   <section class="card">
-    <div class="eq-tools">
+    <div class="eq-tools">${helpBtn('eqmode')}
       <div class="seg" role="group" aria-label="Modo de arrastre">
         <button id="eq-m-string" class="${EQ.mode === 'string' ? 'on' : ''}">Cuerda</button>
         <button id="eq-m-single" class="${EQ.mode === 'single' ? 'on' : ''}">Una banda</button>
@@ -1647,6 +1777,7 @@ function renderEq() {
     <p class="note" id="eq-status">${esc(EQ.status)}</p>
   </section>`;
   $('eq-view').addEventListener('change', (e) => { EQ.view = e.target.value === 'general' ? 'general' : +e.target.value; EQ.sel = null; renderEq(); });
+  EQ.paramKey = null;
   $('eq-m-string').addEventListener('click', () => { EQ.mode = 'string'; renderEq(); });
   $('eq-m-single').addEventListener('click', () => { EQ.mode = 'single'; renderEq(); });
   $('eq-width').addEventListener('change', (e) => { EQ.width = +e.target.value; });
@@ -1657,6 +1788,7 @@ function renderEq() {
     if (!confirm(isGen ? '¿Poner plano el EQ general?' : `¿Poner plano el ajuste propio de la salida ${EQ.view + 1}?`)) return;
     eqLayer().fill(0); commitEqLayer();
   });
+  $('eq-flat').disabled = AB.off;
   eqPointer($('eq-svg'));
   drawEqGraph();
 }
@@ -1704,7 +1836,7 @@ function commonGainHtml() {
     ? 'Suma este valor a la ganancia propia de cada salida en uso: suben o bajan todas juntas y se mantiene la diferencia entre ellas.'
     : `Pone todas las salidas en uso en este mismo valor.${differ ? ` Ahora tienen valores distintos (de ${fmtDb(Math.min(...f))} a ${fmtDb(Math.max(...f))}); al moverlo quedarán iguales.` : ''}`;
   return `<section class="card">
-      <h3>Ajuste de todas las salidas</h3>
+      <h3>Ajuste de todas las salidas${helpBtn('gainmode')}</h3>
       <div class="seg" role="group" aria-label="Modo" style="margin-bottom:10px">
         <button data-gmode="add" class="${add ? 'on' : ''}">Sumar</button><button data-gmode="set" class="${add ? '' : 'on'}">Igualar</button>
       </div>
@@ -1715,14 +1847,19 @@ function commonGainHtml() {
 function deriveOwnGain() {
   (S.state.gains || []).forEach((g, ch) => { GAIN.own[ch] = Math.round((g.gainDb - (inUse(ch) ? GAIN.offset : 0)) * 10) / 10; });
 }
-async function setGain(ch, change) {
-  const g = { ...S.state.gains[ch], ...change };
-  const what = change.mute !== undefined ? (g.mute ? 'silenciar' : 'quitar silencio') : change.phase180 !== undefined ? (g.phase180 ? 'fase invertida' : 'fase normal') : fmtDb(g.gainDb);
-  if (await sendSet(cmd.gainSet(S.proId, ch, g), `Ganancia salida ${ch + 1}: ${what}`)) {
-    S.state.gains[ch] = g;
-    GAIN.own[ch] = Math.round((g.gainDb - (inUse(ch) ? GAIN.offset : 0)) * 10) / 10;
+// Con el enlace izquierda/derecha activo, la ganancia y el silencio se copian a la pareja.
+async function setGain(ch, change, linked = true, render = true) {
+  const chs = linked && change.phase180 === undefined ? withPartner(ch) : [ch];
+  for (const c of chs) {
+    if (!S.state.gains[c]) continue;
+    const g = { ...S.state.gains[c], ...change };
+    const what = change.mute !== undefined ? (g.mute ? 'silenciar' : 'quitar silencio') : change.phase180 !== undefined ? (g.phase180 ? 'fase invertida' : 'fase normal') : fmtDb(g.gainDb);
+    if (await sendSet(cmd.gainSet(S.proId, c, g), `Ganancia salida ${c + 1}: ${what}${c !== ch ? ' (enlazada)' : ''}`)) {
+      S.state.gains[c] = g;
+      GAIN.own[c] = Math.round((g.gainDb - (inUse(c) ? GAIN.offset : 0)) * 10) / 10;
+    }
   }
-  renderAll(); renderUI();
+  if (render) { renderAll(); renderUI(); }
 }
 function setGainOffset(v) {
   GAIN.offset = v;
@@ -1754,13 +1891,16 @@ async function applyGainOffset() {
 }
 
 function setSpeakerType(ch, type) {
-  EQ.types[ch] = type;
+  const chs = withPartner(ch); // se calcula antes de cambiar el tipo
+  for (const c of chs) {
+    EQ.types[c] = type;
+    if (S.state.gains?.[c]) GAIN.own[c] = Math.round((S.state.gains[c].gainDb - (inUse(c) ? GAIN.offset : 0)) * 10) / 10;
+  }
   lsSet('types', EQ.types);
-  if (S.state.gains?.[ch]) GAIN.own[ch] = Math.round((S.state.gains[ch].gainDb - (inUse(ch) ? GAIN.offset : 0)) * 10) / 10;
   // La capa propia del EQ no cambia; cambia a qué bandas se aplica el general.
-  if (S.state.eq?.[ch]) queueEqSync([ch]);
+  queueEqSync(chs.filter((c) => S.state.eq?.[c]));
   renderUI(); renderEq();
-  applySuggested(ch, true).catch((e) => log('ERR', e.message));
+  (async () => { for (const c of chs) await applySuggested(c, true); })().catch((e) => log('ERR', e.message));
 }
 const xoText = (f) => (f.bypass ? 'desactivado' : `${fmtHz(f.fc)} ${XOVER_TYPES[f.type].replace(' dB/oct', '')}`);
 function pendingSuggestion(ch) {
@@ -1793,7 +1933,14 @@ async function applySuggested(ch, ask) {
 // ---------------------------------------------------------------------------
 // Cada valor tiene una clave ('master', 'offset', 'level', 'gain:3', 'eqband') con su especificación.
 function ctlSpec(key) {
-  const [k, arg] = key.split(':');
+  const sp = rawSpec(key);
+  // unit: unidad mostrada; dec: decimales; step: paso fino; coarse: paso al arrastrar; signed: admite negativos
+  return sp && { unit: 'dB', dec: 1, step: 0.1, coarse: 0.5, signed: true, ...sp };
+}
+function rawSpec(key) {
+  const [k, arg, arg2] = key.split(':');
+  const ext = extraSpec(k, arg, arg2);
+  if (ext !== undefined) return ext;
   if (k === 'master') return { title: 'Volumen maestro', min: -60, max: 6, fmt: fmtDb, get: () => S.state.master.gainDb, send: (v) => setMaster({ gainDb: v }) };
   if (k === 'offset') return { title: 'Sumar a todas las salidas', min: OFFSET_MIN, max: OFFSET_MAX, fmt: fmtDb, get: () => GAIN.offset, send: setGainOffset };
   if (k === 'level') return { title: 'Todas las salidas en', min: GAIN_MIN, max: GAIN_MAX, fmt: fmtDb, get: levelValue, send: setAllLevel };
@@ -1828,7 +1975,9 @@ function flush(key) {
   fn();
 }
 const round01 = (v) => Math.round(v * 10) / 10;
-const numText = (v) => trimNum((+v).toFixed(1)).replace(/^-0$/, '0');
+const roundTo = (v, dec) => { const m = 10 ** dec; return Math.round(v * m) / m; };
+const numText = (v, dec = 1) => trimNum((+v).toFixed(dec)).replace(/^-0$/, '0');
+const specText = (key, v) => numText(v, ctlSpec(key)?.dec ?? 1);
 // Valor vigente: el último elegido si aún no se envió, o el del DSP.
 function currentValue(key) {
   const spec = ctlSpec(key);
@@ -1838,14 +1987,15 @@ function currentValue(key) {
 // Muestra un valor nuevo en todos los deslizadores y campos de esa clave (sin enviarlo).
 function previewValue(key, v, spec) {
   document.querySelectorAll(`.slider[data-k="${key}"]`).forEach((el) => setSliderPos(el, v));
-  document.querySelectorAll(`[data-num="${key}"]`).forEach((el) => { if (el !== document.activeElement) el.value = numText(v); });
+  document.querySelectorAll(`[data-num="${key}"]`).forEach((el) => { if (el !== document.activeElement) el.value = numText(v, spec.dec); });
   document.querySelectorAll(`[data-val="${key}"]`).forEach((el) => { el.textContent = spec.fmt(v); });
   spec.preview?.(v);
 }
-function changeValue(key, v, step = 0.1) {
+function changeValue(key, v, step) {
   const spec = ctlSpec(key);
   if (!spec) return;
-  v = round01(clamp(Math.round(v / step) * step, spec.min, spec.max));
+  step ||= spec.step;
+  v = roundTo(clamp(Math.round(v / step) * step, spec.min, spec.max), spec.dec);
   if (v === latest[key] && pendingSend[key]) return;
   latest[key] = v;
   previewValue(key, v, spec);
@@ -1870,11 +2020,11 @@ function setSliderPos(el, v) {
 }
 function numHtml(key, value) {
   const spec = ctlSpec(key);
-  return `<span class="num-field"><input class="num" data-num="${key}" value="${numText(value)}" inputmode="decimal" enterkeyhint="done" autocomplete="off" aria-label="${esc(spec.title)} (escribir)"><span class="unit">dB</span><button class="sign" data-sign="${key}" tabindex="-1" aria-label="Cambiar signo">±</button></span>`;
+  return `<span class="num-field"><input class="num" data-num="${key}" value="${numText(value, spec.dec)}" inputmode="decimal" enterkeyhint="done" autocomplete="off" aria-label="${esc(spec.title)} (escribir)"><span class="unit">${spec.unit}</span>${spec.signed ? `<button class="sign" data-sign="${key}" tabindex="-1" aria-label="Cambiar signo">±</button>` : ''}</span>`;
 }
 const fineBtnHtml = (key) => `<button class="fine-btn" data-fine="${key}">Ajuste fino</button>`;
-// Fila estándar: título, número y botón de pasos arriba; deslizador debajo.
-const ctlHtml = (key, label, value) => `<div class="ctl"><div class="ctl-top"><span class="ctl-label">${label}</span>${numHtml(key, value)}${fineBtnHtml(key)}</div>${sliderHtml(key, value)}</div>`;
+// Fila estándar: título (con ayuda opcional), número y botón de pasos arriba; deslizador debajo.
+const ctlHtml = (key, label, value, help) => `<div class="ctl"><div class="ctl-top"><span class="ctl-label">${label}${help ? helpBtn(help) : ''}</span>${numHtml(key, value)}${fineBtnHtml(key)}</div>${sliderHtml(key, value)}</div>`;
 
 const SL = { d: null };
 function loupeShow(d, x) {
@@ -1882,7 +2032,8 @@ function loupeShow(d, x) {
   lp.hidden = false;
   lp.classList.toggle('fine', d.fine);
   $('loupe-val').textContent = d.spec.fmt(v);
-  $('loupe-ruler').style.backgroundPositionX = `${80 - v * 80}px, ${80 - v * 80}px`;
+  const rv = v / d.spec.step / 10;
+  $('loupe-ruler').style.backgroundPositionX = `${80 - rv * 80}px, ${80 - rv * 80}px`;
   const r = d.el.isConnected ? d.el.getBoundingClientRect() : d.r;
   lp.style.left = `${clamp(x, 70, window.innerWidth - 70)}px`;
   lp.style.top = `${r.top - 12}px`;
@@ -1900,7 +2051,7 @@ function sliderDown(e) {
   d.valAt = (x) => spec.min + clamp((x - d.grab - r.left - SL_PAD) / w, 0, 1) * span;
   el.setPointerCapture?.(e.pointerId);
   el.focus({ preventScroll: true });
-  if (!onThumb) changeValue(key, d.valAt(e.clientX), 0.5);
+  if (!onThumb) changeValue(key, d.valAt(e.clientX), spec.coarse);
   armHold(d);
   loupeShow(d, e.clientX);
   e.preventDefault();
@@ -1924,7 +2075,7 @@ function sliderMove(e) {
     if (Math.hypot(e.clientX - d.sx, e.clientY - d.sy) > 6) { d.sx = e.clientX; d.sy = e.clientY; armHold(d); }
     v = d.valAt(e.clientX);
   }
-  changeValue(d.key, v, d.fine ? 0.1 : 0.5);
+  changeValue(d.key, v, d.fine ? d.spec.step : d.spec.coarse);
   loupeShow(d, e.clientX);
 }
 function sliderUp(e) {
@@ -1938,17 +2089,17 @@ function sliderUp(e) {
 
 // Número escribible
 function parseNum(t) {
-  const s = String(t).trim().replace(',', '.').replace(/\s|dB/gi, '').replace(/^[−–]/, '-');
+  const s = String(t).trim().replace(',', '.').replace(/\s|dB|ms|cm|%|hz/gi, '').replace(/^[−–]/, '-');
   return s ? parseFloat(s) : NaN;
 }
 function commitNum(el) {
   const key = el.dataset.num, spec = ctlSpec(key);
   if (!spec) return;
   const v = parseNum(el.value);
-  if (!Number.isFinite(v)) { el.value = numText(currentValue(key)); return; }
+  if (!Number.isFinite(v)) { el.value = numText(currentValue(key), spec.dec); return; }
   changeValue(key, v);
   flush(key);
-  el.value = numText(round01(clamp(v, spec.min, spec.max)));
+  el.value = numText(roundTo(clamp(v, spec.min, spec.max), spec.dec), spec.dec);
 }
 function toggleSign(input) {
   const t = input.value.trim();
@@ -1967,7 +2118,10 @@ function openFine(key) {
   $('fine-slider').innerHTML = sliderHtml(key, FINE.value, 'big');
   $('fine-lo').textContent = spec.fmt(spec.min); $('fine-hi').textContent = spec.fmt(spec.max);
   const n = $('fine-num');
-  n.value = ''; n.placeholder = numText(FINE.value);
+  n.value = ''; n.placeholder = numText(FINE.value, spec.dec);
+  $('fine-unit').textContent = spec.unit;
+  $('fine-sign').hidden = !spec.signed;
+  document.querySelectorAll('.fine-steps button').forEach((b) => { b.textContent = `${+b.dataset.step < 0 ? '−' : '+'}${numText(Math.abs(+b.dataset.step) * spec.step, spec.dec).replace('.', ',')}`; });
   $('fine').hidden = false;
   document.body.classList.add('sheet-open');
 }
@@ -2004,13 +2158,15 @@ function bindControls() {
     const dir = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 }[e.key];
     if (!dir) return;
     e.preventDefault();
-    const step = e.shiftKey ? 0.1 : 0.5;
+    const sp = ctlSpec(el.dataset.k);
+    if (!sp) return;
+    const step = e.shiftKey ? sp.step : sp.coarse;
     changeValue(el.dataset.k, currentValue(el.dataset.k) + dir * step, step);
   });
   // Números
   document.addEventListener('focusin', (e) => { if (e.target.matches?.('.num')) setTimeout(() => e.target.select(), 0); });
   document.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches?.('.num')) e.target.blur(); });
-  document.addEventListener('change', (e) => { if (e.target.matches?.('.num')) commitNum(e.target); });
+  document.addEventListener('change', (e) => { if (e.target.matches?.('.num[data-num]')) commitNum(e.target); });
   // ± sin quitar el foco del campo (en iPhone el teclado decimal no tiene signo menos)
   const sign = (e) => {
     const b = e.target.closest?.('[data-sign]');
@@ -2038,7 +2194,7 @@ function bindControls() {
     else changeValue(FINE.key, -FINE.value);
   });
   document.querySelectorAll('.fine-steps button').forEach((b) => b.addEventListener('click', () => {
-    changeValue(FINE.key, FINE.value + (+b.dataset.step) / 10);
+    changeValue(FINE.key, FINE.value + (+b.dataset.step) * ctlSpec(FINE.key).step);
   }));
 }
 
@@ -2123,7 +2279,17 @@ function renderHome() {
     parts.push(`<section class="card warn-card"><h3>Avisos</h3><ul>${warns.map((w) => `<li>${w}</li>`).join('')}</ul>
       ${unprotected ? `<button id="btn-protect" class="primary" style="margin-top:8px">Proteger tweeters (paso alto ${fmtHz(TWEETER_HPF)})</button>` : ''}</section>`);
   }
-  parts.push(`<div class="section-title">Volumen</div>
+  const soloLeft = SOLO.ch == null && lsGet('solo', null);
+  if (Array.isArray(soloLeft) && soloLeft.length) {
+    parts.push(`<section class="card warn-card"><h3>Salidas silenciadas por una prueba</h3>
+      <p class="note">Las salidas ${soloLeft.map((c) => c + 1).join(', ')} quedaron silenciadas por "Solo" al cerrar la web.</p>
+      <div class="row"><button id="btn-solo-restore" class="primary">Volver a activarlas</button><button id="btn-solo-forget">Dejarlas así</button></div></section>`);
+  }
+  if (SOLO.ch != null) {
+    parts.push(`<section class="card warn-card"><h3>Escuchando solo la salida ${withPartner(SOLO.ch).map((c) => c + 1).join(' y ')}</h3>
+      <div class="row"><button id="btn-solo-end" class="primary">Volver a activar todas</button></div></section>`);
+  }
+  parts.push(`<div class="section-title"><span>Volumen${helpBtn('master')}</span></div>
     <section class="card">
       <div class="slider-row">${ICON.low}${sliderHtml('master', m.gainDb, 'accent')}${ICON.high}</div>
       <div class="row" style="margin-top:10px">
@@ -2132,12 +2298,18 @@ function renderHome() {
         <button id="btn-mute"${m.mute ? ' class="primary"' : ''}>${ICON.mute} ${m.mute ? 'Silenciado' : 'Silenciar'}</button>
       </div>
       <p class="note">Deja el dedo quieto sobre el deslizador para que aparezca la lupa y el ajuste sea más fino. Toca el número para escribirlo.</p>
+      ${subOutputs().length ? `<div class="sep"></div>${ctlHtml('sub', `Subwoofer <small class="muted">(salida${subOutputs().length > 1 ? 's' : ''} ${subOutputs().map((c) => c + 1).join(' y ')})</small>`, subLevel(), 'sub')}` : ''}
     </section>
     ${commonGainHtml()}`);
+  if (st.booster?.length) {
+    parts.push(`<div class="section-title"><span>Tono rápido${helpBtn('booster')}</span></div>
+      <section class="card">${st.booster.map((b, i) => ctlHtml(`boost:${i}`, BOOST_NAMES[i] || `Banda ${i + 1}`, b.db)).join('')}</section>`);
+  }
   if (EQ.general) {
     parts.push(`<div class="section-title">Ecualizador <button class="linkbtn" data-go="eq">Editar</button></div>
-      <section class="card" data-go="eq" style="cursor:pointer">${miniEqSvg(EQ.general)}
-        <p class="note">EQ general · ${EQ.general.some((g) => g) ? 'personalizado' : 'plano'}</p></section>`);
+      <section class="card"><div data-go="eq" style="cursor:pointer">${miniEqSvg(EQ.general)}</div>
+        <div class="row" style="justify-content:space-between;margin-top:6px"><span class="note" style="margin:0">EQ general · ${AB.off ? 'desactivado para comparar' : EQ.general.some((g) => g) ? 'personalizado' : 'plano'}</span>
+        <span class="row" style="flex-wrap:nowrap">${abHtml()}${helpBtn('ab')}</span></div></section>`);
   }
   const tiles = Array.from({ length: SLOTS }, (_, i) => {
     const p = lsGet(`slot${i}`, null);
@@ -2147,9 +2319,12 @@ function renderHome() {
       : `<button class="tile empty" data-tile-save="${i}"><div class="tile-art"><span style="font-size:40px;color:var(--muted)">+</span></div>
           <div class="tile-name">Espacio ${i + 1}</div><div class="tile-sub">Guardar aquí</div></button>`;
   }).join('');
-  parts.push(`<div class="section-title">Mis ajustes <button class="linkbtn" data-go="set">Ver todo</button></div><div class="shelf">${tiles}</div>`);
+  parts.push(`<div class="section-title"><span>Mis ajustes${helpBtn('slots')}</span><button class="linkbtn" data-go="set">Ver todo</button></div><div class="shelf">${tiles}</div>`);
   el.innerHTML = parts.join('');
   $('btn-mute').addEventListener('click', () => setMaster({ mute: !S.state.master.mute }));
+  $('btn-solo-end')?.addEventListener('click', () => toggleSolo(SOLO.ch).catch((e) => log('ERR', e.message)));
+  $('btn-solo-restore')?.addEventListener('click', () => endSolo(soloLeft).then(() => { renderAll(); renderUI(); }).catch((e) => log('ERR', e.message)));
+  $('btn-solo-forget')?.addEventListener('click', () => { lsSet('solo', null); renderHome(); });
   el.querySelectorAll('[data-gmode]').forEach((b) => b.addEventListener('click', () => setGainMode(b.dataset.gmode)));
   $('btn-protect')?.addEventListener('click', () => protectTweeters().catch((e) => log('ERR', e.message)));
   el.querySelectorAll('[data-tile-load]').forEach((b) => b.addEventListener('click', () => applySnapshot(lsGet(`slot${b.dataset.tileLoad}`, null)).catch((e) => log('ERR', e.message))));
@@ -2164,7 +2339,7 @@ function renderControl() {
   const xoBlock = (kind, ch) => {
     const f = st[kind]?.[ch];
     if (!f) return '';
-    return `<div class="kv"><span>${kind === 'hpf' ? 'Paso alto' : 'Paso bajo'}</span><div class="xo" data-xo="${kind}" data-ch="${ch}">
+    return `<div class="kv"><span>${kind === 'hpf' ? 'Paso alto' : 'Paso bajo'}${helpBtn(kind)}</span><div class="xo" data-xo="${kind}" data-ch="${ch}">
       <label><input type="checkbox" class="xo-on"${f.bypass ? '' : ' checked'}> Activo</label>
       <label><input type="number" class="xo-fc" min="20" max="20000" step="1" value="${f.fc}"> Hz</label>
       <select class="xo-type" aria-label="Tipo de filtro">${typeOpts(f.type)}</select></div></div>`;
@@ -2174,27 +2349,43 @@ function renderControl() {
     const om = st.outModes?.[i], t = typeOf(i), g = st.gains?.[i];
     const where = om ? [SITE[om.site], SIDE[om.side]].filter((x) => x && x !== '—').join(' ') : '';
     const typeSel = `<select class="spk-type" data-ch="${i}" aria-label="Tipo de parlante de la salida ${i + 1}">${Object.entries(SPEAKER_TYPES).map(([k, v]) => `<option value="${k}"${k === t ? ' selected' : ''}>${esc(v.short)}</option>`).join('')}</select>`;
+    const pr = partnerOf(i), solo = SOLO.ch != null && withPartner(SOLO.ch).includes(i);
     const head = `<div class="out-head"><div class="badge" style="background:var(--c-${t})">${ICON.spk}</div>
-      <div style="min-width:0"><b>Salida ${i + 1}</b><span class="muted">${esc(t === 'none' ? 'Sin usar' : where || SPEAKER_TYPES[t].name)}</span></div>${typeSel}</div>`;
+      <div style="min-width:0"><b>Salida ${i + 1}</b><span class="muted">${esc(t === 'none' ? 'Sin usar' : where || SPEAKER_TYPES[t].name)}${pr != null ? ` · 🔗 ${pr + 1}` : ''}</span></div>${typeSel}</div>`;
     if (t === 'none') return `<div class="out-card">${head}</div>`;
     const ownNote = g && GAIN.offset ? `<p class="note">Propia ${fmtDb(GAIN.own[i] ?? g.gainDb)} + común ${fmtDb(GAIN.offset)}</p>` : '';
-    const gain = g ? `${ctlHtml(`gain:${i}`, 'Ganancia', g.gainDb)}${ownNote}
+    const gain = g ? `${ctlHtml(`gain:${i}`, 'Ganancia', g.gainDb, 'gain')}${ownNote}
       <div class="toggles"><label><input type="checkbox" class="ch-mute" data-ch="${i}"${g.mute ? ' checked' : ''}> Silenciar</label>
-      <label><input type="checkbox" class="ch-phase" data-ch="${i}"${g.phase180 ? ' checked' : ''}> Invertir fase</label></div>` : '';
+      <label><input type="checkbox" class="ch-phase" data-ch="${i}"${g.phase180 ? ' checked' : ''}> Invertir fase</label>${helpBtn('phase')}
+      <span style="flex:1"></span><button class="solo${solo ? ' primary' : ''}" data-solo="${i}" aria-pressed="${solo}">${solo ? 'Solo ✓' : 'Solo'}</button>${helpBtn('solo')}</div>` : '';
+    const dl = st.delays?.[i] ? ctlHtml(`delay:${i}`, 'Retardo', st.delays[i].ms, 'delay') : '';
     const p = pendingSuggestion(i), sug = p?.sug;
     const sugg = sug ? `<div class="sugg">Sugerido: paso alto ${xoText(sug.hpf)} · paso bajo ${xoText(sug.lpf)}
       ${p.todo.length ? `<button data-sugg="${i}">Aplicar</button>` : '<span style="color:var(--ok)">✓ aplicado</span>'}</div>` : '';
-    return `<div class="out-card">${head}${gain}<div class="sep"></div>${xoBlock('hpf', i)}${xoBlock('lpf', i)}${sugg}</div>`;
+    return `<div class="out-card">${head}${gain}${dl}<div class="sep"></div>${xoBlock('hpf', i)}${xoBlock('lpf', i)}${sugg}</div>`;
   }).join('');
+  const pairs = pairOutputs(st.outModes, typeOf);
+  const pairList = Object.entries(pairs).filter(([a, b]) => +a < b).map(([a, b]) => `${+a + 1}+${b + 1}`);
   el.innerHTML = `<p class="note" style="margin:0 2px 12px">El volumen maestro sube o baja todo; la ganancia de cada salida equilibra unos parlantes con otros. Al elegir el tipo de parlante se proponen sus filtros. Baja el volumen antes de cambiar filtros.</p>
+    <section class="card"><div class="kv wide"><span>Enlazar izquierda y derecha${helpBtn('link')}</span><label class="switch"><input type="checkbox" id="opt-link"${LINK.on ? ' checked' : ''}${pairList.length ? '' : ' disabled'}> ${LINK.on ? 'Sí' : 'No'}</label></div>
+      <p class="note" style="margin-bottom:0">${pairList.length ? `Parejas: salidas ${pairList.join(', ')}.` : 'No hay parejas izquierda/derecha del mismo tipo.'}</p></section>
+    ${toneHtml()}
+    ${calcHtml()}
     <div class="out-grid">${cards}</div>`;
+  $('opt-link')?.addEventListener('change', (e) => setLink(e.target.checked));
+  bindTone(el);
+  $('calc')?.addEventListener('toggle', (e) => { CALC.open = e.target.open; });
+  $('calc-go')?.addEventListener('click', () => calcAndApply().catch((er) => log('ERR', er.message)));
+  $('calc-zero')?.addEventListener('click', () => applyDelays(Object.fromEntries(st.delays.map((d, ch) => [ch, 0]).filter(([ch]) => inUse(ch))), 'Todos los retardos de las salidas en uso quedarán en 0:').catch((er) => log('ERR', er.message)));
+  el.querySelectorAll('[data-dist]').forEach((x) => x.addEventListener('change', readDistances));
+  el.querySelectorAll('[data-solo]').forEach((b) => b.addEventListener('click', () => toggleSolo(+b.dataset.solo).catch((er) => log('ERR', er.message))));
   el.querySelectorAll('.spk-type').forEach((x) => x.addEventListener('change', (e) => setSpeakerType(+e.target.dataset.ch, e.target.value)));
   el.querySelectorAll('.ch-mute').forEach((x) => x.addEventListener('change', (e) => setGain(+e.target.dataset.ch, { mute: e.target.checked })));
   el.querySelectorAll('.ch-phase').forEach((x) => x.addEventListener('change', (e) => setGain(+e.target.dataset.ch, { phase180: e.target.checked })));
   el.querySelectorAll('[data-sugg]').forEach((b) => b.addEventListener('click', () => applySuggested(+b.dataset.sugg, false).catch((e) => log('ERR', e.message))));
   el.querySelectorAll('.xo[data-xo] input, .xo[data-xo] select').forEach((x) => x.addEventListener('change', (e) => onXoverChange(e).catch((er) => log('ERR', er.message))));
 }
-function renderUI() { renderHome(); renderControl(); renderPresets(); }
+function renderUI() { renderHome(); renderControl(); renderPresets(); renderInputs(); }
 
 // ---------------------------------------------------------------------------
 // Mis ecualizaciones: curvas del EQ general guardadas con nombre (sin límite)
@@ -2282,7 +2473,7 @@ function renderEqPresets() {
   const mine = list.map((p, i) => row(p.name, presetGains(p), new Date(p.date || 0).toLocaleDateString('es'), i)).join('');
   const builtins = Object.entries(STARTER_CURVES).map(([k, c]) => row(c.name, c.gains, 'Incluida', null, k)).join('');
   el.innerHTML = `
-  <div class="section-title">Mis ecualizaciones</div>
+  <div class="section-title"><span>Mis ecualizaciones${helpBtn('eqpresets')}</span></div>
   <section class="card">
     <p class="note" style="margin-top:0">Guarda la curva del EQ general con un nombre; toca una para ponerla. Se puede importar desde Equalizer APO, REW, AutoEq o Wavelet (texto con "Filter…" o "GraphicEQ:") y desde CSV.</p>
     <div class="row" style="margin:10px 0 4px">
@@ -2489,7 +2680,7 @@ function renderAutoEq() {
   const phone = AUTO.source === 'phone', p = AUTO.proposal, n = AUTO.meas.length, dis = AUTO.running ? ' disabled' : '';
   const skipped = p ? p.valid.filter((v, i) => !v && autoFcs()[i] >= MEAS_RANGE[0] && autoFcs()[i] <= MEAS_RANGE[1]).length : 0;
   el.innerHTML = `
-  <div class="section-title">Ecualización automática</div>
+  <div class="section-title"><span>Ecualización automática${helpBtn('autoeq')}</span></div>
   <section class="card">
     <div class="seg" role="group" aria-label="De dónde sale el ruido rosa">
       <button data-auto-src="phone" class="${phone ? 'on' : ''}"${dis}>Desde este teléfono</button>
@@ -2647,7 +2838,7 @@ function renderPresets() {
   }).join('');
   el.innerHTML = `
   <section class="card">
-    <h3>Mis ajustes</h3>
+    <h3>Mis ajustes${helpBtn('slots')}</h3>
     <p class="note">Guarda la configuración completa (EQ, filtros y ganancias; no el volumen) en este navegador. Exporta para tener una copia o compartirla.</p>
     ${slots}
     <div class="row" style="margin-top:10px">
@@ -2708,8 +2899,10 @@ async function onXoverChange(e) {
   }
   const name = kind === 'hpf' ? 'Paso alto' : 'Paso bajo';
   const label = `${name} salida ${ch + 1}: ${v.bypass ? 'OFF' : `${fmtHz(v.fc)} ${XOVER_TYPES[v.type]}`}`;
-  const frame = kind === 'hpf' ? cmd.hpfSet(S.proId, ch, v) : cmd.lpfSet(S.proId, ch, v);
-  if (await sendSet(frame, label) && list) list[ch] = { ch, ...v, typeName: XOVER_TYPES[v.type] };
+  for (const c of withPartner(ch)) {
+    const frame = kind === 'hpf' ? cmd.hpfSet(S.proId, c, v) : cmd.lpfSet(S.proId, c, v);
+    if (await sendSet(frame, c === ch ? label : `${name} salida ${c + 1} (enlazada)`) && list) list[c] = { ch: c, ...v, typeName: XOVER_TYPES[v.type] };
+  }
   renderAll(); renderUI();
 }
 
@@ -2738,6 +2931,492 @@ async function savePreset() {
   const name = (p?.name || String(pi.current + 1)).trim();
   if (!confirm(`Se guardará la configuración actual en el preset ${pi.current + 1} ("${name}"), sobrescribiéndolo. ¿Continuar?`)) return;
   await sendSet(cmd.presetSave(S.proId, pi.current, name), `Guardar preset ${pi.current + 1}`);
+}
+
+// ---------------------------------------------------------------------------
+// Ayuda rápida: botón (?) que abre una ventana con la explicación
+// ---------------------------------------------------------------------------
+const helpBtn = (k) => (HELP[k] ? `<button type="button" class="help" data-help="${k}" aria-label="Ayuda: ${esc(HELP[k].t)}">?</button>` : '');
+function openHelp(k) {
+  const h = HELP[k];
+  if (!h) return;
+  $('help-title').textContent = h.t;
+  $('help-body').innerHTML = h.b;
+  $('help').hidden = false;
+  document.body.classList.add('sheet-open');
+  $('help-ok').focus({ preventScroll: true });
+}
+function closeHelp() {
+  $('help').hidden = true;
+  if (!FINE.key) document.body.classList.remove('sheet-open');
+}
+
+// ---------------------------------------------------------------------------
+// Controles extra: subwoofer, tono rápido, retardos, Q, mezclador, puerta de ruido, atenuación
+// ---------------------------------------------------------------------------
+const BOOST_NAMES = ['Graves', 'Medios', 'Agudos', 'Subwoofer'];
+const fmtMs = (v) => `${trimNum((+v).toFixed(2))} ms · ${msToCm(v)} cm`;
+const inputName = (i) => S.model?.inputNames?.[i] || `Entrada ${+i + 1}`;
+const subOutputs = () => (S.state.gains || []).map((_, ch) => ch).filter((ch) => typeOf(ch) === 'sub');
+const subLevel = () => Math.max(...subOutputs().map((ch) => S.state.gains[ch].gainDb));
+
+function extraSpec(k, a, b) {
+  const st = S.state;
+  switch (k) {
+    case 'sub':
+      return subOutputs().length ? { title: 'Nivel del subwoofer', min: GAIN_MIN, max: GAIN_MAX, fmt: fmtDb, get: subLevel, send: setSubLevel } : null;
+    case 'boost':
+      return st.booster?.[a] ? { title: `Tono: ${BOOST_NAMES[a] || `banda ${+a + 1}`}`, min: -6, max: 6, dec: 0, step: 1, coarse: 1, fmt: fmtDb, get: () => st.booster[a].db, send: (v) => setBooster(+a, v) } : null;
+    case 'delay':
+      return st.delays?.[a] ? { title: `Retardo salida ${+a + 1}`, min: 0, max: DELAY_MAX, unit: 'ms', dec: 2, step: 0.01, coarse: 0.05, signed: false, fmt: fmtMs, get: () => st.delays[a].ms, send: (v) => setDelay(+a, v) } : null;
+    case 'eqq':
+      return EQ.sel != null && selBand() ? { title: `Q de la banda ${fmtHz(selBand().fc)}`, min: 0.3, max: 15, unit: '', dec: 2, step: 0.05, coarse: 0.1, signed: false, fmt: (v) => `Q ${trimNum((+v).toFixed(2))}`, get: () => selBand().q, send: (v) => setEqParam({ q: v }) } : null;
+    case 'mix':
+      return st.mix?.[a]?.gains?.[b] != null ? { title: `Salida ${+a + 1} · ${inputName(b)}`, min: 0, max: 100, unit: '%', dec: 0, step: 1, coarse: 5, signed: false, fmt: (v) => `${v} %`, get: () => st.mix[a].gains[b], send: (v) => setMix(+a, +b, v) } : null;
+    case 'ngate':
+      return st.noiseGate ? { title: 'Umbral de la puerta de ruido', min: -120, max: 0, dec: 0, step: 1, coarse: 1, fmt: (v) => `${v} dB`, get: () => st.noiseGate.thd, send: (v) => setNoiseGate({ thd: v }) } : null;
+    case 'atten':
+      return st.srcAtten != null ? { title: 'Atenuación de la fuente', min: 0, max: Math.max(60, st.srcAtten), unit: '', dec: 0, step: 1, coarse: 1, signed: false, fmt: (v) => String(v), get: () => st.srcAtten, send: setAtten } : null;
+    default:
+      return undefined;
+  }
+}
+
+// Sube o baja juntas las salidas de subwoofer, conservando la diferencia entre ellas.
+async function setSubLevel(v) {
+  const delta = v - subLevel();
+  for (const ch of subOutputs()) {
+    const g = S.state.gains[ch], t = round01(clamp(g.gainDb + delta, GAIN_MIN, GAIN_MAX));
+    if (t === g.gainDb) continue;
+    const ng = { ...g, gainDb: t };
+    if (await sendSet(cmd.gainSet(S.proId, ch, ng), `Subwoofer: salida ${ch + 1} ${fmtDb(t)}`)) {
+      S.state.gains[ch] = ng;
+      GAIN.own[ch] = round01(t - GAIN.offset);
+    }
+  }
+  renderAll(); renderUI();
+}
+async function setBooster(idx, db) {
+  if (await sendSet(cmd.boosterSet(S.proId, idx, db), `Tono ${BOOST_NAMES[idx] || idx}: ${fmtDb(db)}`)) S.state.booster[idx] = { ...S.state.booster[idx], db };
+  renderAll(); renderHome();
+}
+async function setDelay(ch, ms, render = true) {
+  const d = { ...S.state.delays[ch], ms, bypass: false };
+  const ok = await sendSet(cmd.delaySet(S.proId, ch, d), `Retardo salida ${ch + 1}: ${fmtMs(ms)}`);
+  if (ok) S.state.delays[ch] = d;
+  if (render) { renderAll(); renderControl(); }
+  return ok;
+}
+async function setMix(ch, input, v) {
+  const gains = S.state.mix[ch].gains.slice();
+  gains[input] = v;
+  if (await sendSet(cmd.mixSet(S.proId, ch, gains), `Mezcla salida ${ch + 1}: ${inputName(input)} ${v} %`)) S.state.mix[ch] = { ...S.state.mix[ch], gains };
+  renderAll(); renderInputs();
+}
+async function setNoiseGate(change) {
+  const ng = { ...S.state.noiseGate, ...change };
+  if (await sendSet(cmd.noiseGateSet(S.proId, ng), `Puerta de ruido: ${ng.bypass ? 'desactivada' : `${ng.thd} dB`}`)) S.state.noiseGate = ng;
+  renderAll(); renderInputs();
+}
+async function setAtten(v) {
+  if (await sendSet(cmd.srcAttenSet(S.proId, v), `Atenuación de la fuente: ${v}`)) S.state.srcAtten = v;
+  renderAll(); renderInputs();
+}
+async function setSources(main, mix) {
+  if (await sendSet(cmd.inSrcSet(S.proId, main, mix), `Fuente: ${INPUT_SOURCES[main]} · mezcla ${INPUT_SOURCES[mix]}`)) S.state.inSrc = { main, mix };
+  renderAll(); renderInputs(); updateHero();
+}
+async function setRemote(on, off) {
+  if (await sendSet(cmd.remoteDelaySet(S.proId, { on, off }), `Remote: encendido ${on} · apagado ${off}`)) S.state.remote = { on, off };
+  renderAll(); renderInputs();
+}
+
+// ---------------------------------------------------------------------------
+// Enlace izquierda/derecha
+// ---------------------------------------------------------------------------
+const LINK = { on: false };
+function partnerOf(ch) { return LINK.on ? pairOutputs(S.state.outModes, typeOf)[ch] : undefined; }
+const withPartner = (ch) => { const p = partnerOf(ch); return p == null ? [ch] : [ch, p]; };
+function setLink(on) {
+  LINK.on = on;
+  lsSet('link', on);
+  const pairs = pairOutputs(S.state.outModes, typeOf);
+  const list = Object.entries(pairs).filter(([a, b]) => +a < b).map(([a, b]) => `${+a + 1}+${b + 1}`);
+  log('INFO', on ? `Enlace izquierda/derecha activo${list.length ? `: salidas ${list.join(', ')}` : ' (no se encontraron parejas)'}.` : 'Enlace izquierda/derecha desactivado.');
+  renderControl(); renderEq();
+}
+
+// ---------------------------------------------------------------------------
+// EQ paramétrico (frecuencia y Q de cada banda)
+// ---------------------------------------------------------------------------
+const EQ_Q_DEFAULT = 4.32;
+function selBand() {
+  if (EQ.sel == null) return null;
+  const ch = EQ.view === 'general' ? eqChannels()[0] : EQ.view;
+  return S.state.eq?.[ch]?.[EQ.sel] || null;
+}
+function defaultQ() {
+  const count = {};
+  Object.values(S.state.eq || {}).flat().forEach((b) => { count[b.q] = (count[b.q] || 0) + 1; });
+  const best = Object.entries(count).sort((x, y) => y[1] - x[1])[0];
+  return best ? +best[0] : EQ_Q_DEFAULT;
+}
+const defaultFc = (i) => S.model?.eqFreqs?.[i] ?? selBand()?.fc;
+async function setEqParam(change) {
+  const i = EQ.sel;
+  if (i == null) return;
+  while (EQ.syncing) await sleep(50);
+  const chs = EQ.view === 'general' ? Object.keys(S.state.eq).map(Number) : withPartner(EQ.view).filter((c) => S.state.eq[c]);
+  for (const ch of chs) {
+    const b = S.state.eq[ch][i], nb = { ...b, ...change };
+    if (nb.fc === b.fc && nb.q === b.q) continue;
+    if (await sendSet(cmd.eqSet(S.proId, ch, i, nb), `EQ salida ${ch + 1} banda ${i + 1}: ${fmtHz(nb.fc)} · Q ${nb.q}`)) S.state.eq[ch][i] = nb;
+  }
+  EQ.paramKey = null;
+  drawEqGraph();
+}
+function renderEqParam() {
+  const el = $('eq-param');
+  if (!el) return;
+  const b = selBand();
+  const key = b ? `${EQ.view}:${EQ.sel}:${b.fc}:${b.q}` : '';
+  if (key === EQ.paramKey && el.childElementCount) return;
+  if (editingIn(el)) return;
+  EQ.paramKey = key;
+  if (!b) { el.innerHTML = ''; return; }
+  const changed = b.fc !== defaultFc(EQ.sel) || b.q !== defaultQ();
+  el.innerHTML = `<div class="ctl-top"><span class="ctl-label">Frecuencia${helpBtn('eqparam')}</span>
+      <span class="num-field"><input class="num" id="eq-fc" value="${b.fc}" inputmode="numeric" enterkeyhint="done" autocomplete="off" aria-label="Frecuencia de la banda (Hz)"><span class="unit">Hz</span></span>
+      <button id="eq-fc-dn" aria-label="Bajar un tercio de octava">−⅓ oct</button><button id="eq-fc-up" aria-label="Subir un tercio de octava">+⅓ oct</button></div>
+    ${ctlHtml('eqq', 'Ancho (Q)', b.q)}
+    <div class="row" style="margin-top:6px"><span class="note" style="flex:1;margin:0">${EQ.view === 'general' ? 'Se aplica a esta banda en todas las salidas.' : partnerOf(EQ.view) != null ? `También en la salida ${partnerOf(EQ.view) + 1} (enlazada).` : ''}</span>
+      ${changed ? '<button id="eq-param-reset">Restablecer</button>' : ''}</div>`;
+  const fcIn = $('eq-fc');
+  const setFc = (f) => setEqParam({ fc: Math.round(clamp(f, 20, 20000)) });
+  fcIn.addEventListener('change', () => { const f = parseNum(fcIn.value); if (Number.isFinite(f)) setFc(f); else fcIn.value = b.fc; });
+  fcIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') fcIn.blur(); });
+  $('eq-fc-dn').addEventListener('click', () => setFc(b.fc / 2 ** (1 / 3)));
+  $('eq-fc-up').addEventListener('click', () => setFc(b.fc * 2 ** (1 / 3)));
+  $('eq-param-reset')?.addEventListener('click', () => setEqParam({ fc: defaultFc(EQ.sel), q: defaultQ() }));
+}
+
+// ---------------------------------------------------------------------------
+// Comparar con y sin EQ (A/B)
+// ---------------------------------------------------------------------------
+// Método 'bypass': EQ_BYPASS_SET en todas las bandas (una trama por salida; se verifica la 1.ª vez).
+// Método 'flat': si el DSP no lo acepta, se envían ganancias 0 y luego se restauran desde las capas.
+const AB = { off: false, busy: false, method: null };
+function initAb() {
+  const saved = lsGet('abFlat', null);
+  const chs = Object.keys(S.state.eq || {});
+  const allBypassed = chs.length && chs.every((ch) => S.state.eq[ch].every((b) => b.bypass));
+  if (saved && Array.isArray(saved.general)) {
+    AB.off = true; AB.method = 'flat';
+    EQ.general = saved.general; EQ.own = saved.own || EQ.own;
+  } else AB.off = !!allBypassed;
+}
+async function setEqCompare(off) {
+  if (AB.busy || off === AB.off || !S.state.eq) return;
+  AB.busy = true; renderAbButtons();
+  try {
+    while (EQ.syncing) await sleep(50);
+    const chs = Object.keys(S.state.eq).map(Number);
+    if (AB.method !== 'flat') {
+      let ok = true;
+      for (const ch of chs) {
+        ok = (await sendSet(cmd.eqBypassSet(S.proId, ch, S.state.eq[ch].length, off), `EQ salida ${ch + 1}: ${off ? 'desactivado para comparar' : 'activado'}`)) && ok;
+      }
+      if (ok && AB.method == null) {
+        const r = await transact(cmd.eqMultiGet(S.proId, chs[0], S.bands), 'EQ_MULTI_GET (verificación de Comparar)');
+        const good = !!r?.decoded && r.decoded.bands.every((b) => b.bypass === off);
+        AB.method = good ? 'bypass' : 'flat';
+        log(good ? 'OK' : 'WARN', good ? 'Comparar con/sin EQ: el DSP acepta desactivar el EQ.' : 'El DSP no desactivó el EQ con el comando directo: se comparará enviando una curva plana.');
+      }
+      if (ok && AB.method === 'bypass') {
+        chs.forEach((ch) => S.state.eq[ch].forEach((b) => { b.bypass = off; }));
+        AB.off = off;
+        if (!off && EQ.dirty.size) await syncEq();
+        return;
+      }
+      if (!ok) return;
+      if (!off) { // el bypass no funcionó: se deshace por si acaso
+        AB.off = false;
+        return;
+      }
+    }
+    if (off) lsSet('abFlat', { general: EQ.general, own: EQ.own });
+    let ok = true;
+    for (const ch of chs) ok = (await sendEqChannel(ch, off ? Array(S.state.eq[ch].length).fill(0) : targetGains(ch))) && ok;
+    if (!off) { EQ.dirty.clear(); lsSet('abFlat', null); }
+    AB.off = off;
+    if (!ok) log('WARN', 'Algunas bandas no se enviaron; revisa el registro.');
+  } finally {
+    AB.busy = false;
+    renderHome(); renderEq();
+  }
+}
+function abHtml() {
+  return `<div class="seg ab" role="group" aria-label="Comparar con y sin EQ">
+    <button data-ab="on" class="${AB.off ? '' : 'on'}"${AB.busy ? ' disabled' : ''}>Con EQ</button>
+    <button data-ab="off" class="${AB.off ? 'on' : ''}"${AB.busy ? ' disabled' : ''}>Sin EQ</button></div>`;
+}
+function renderAbButtons() {
+  document.querySelectorAll('[data-ab]').forEach((b) => { b.disabled = AB.busy; });
+}
+
+// ---------------------------------------------------------------------------
+// Alineación temporal: calculadora de distancias
+// ---------------------------------------------------------------------------
+const CALC = { open: false, result: null };
+function calcHtml() {
+  const st = S.state;
+  if (!st.delays) return '';
+  const dist = lsGet('dist', {}) || {};
+  const rows = st.delays.map((d, ch) => {
+    if (!inUse(ch)) return '';
+    const om = st.outModes?.[ch];
+    const where = om ? [SIDE[om.side]].filter((x) => x && x !== '—').join(' ') : '';
+    return `<div class="calc-row"><span>Salida ${ch + 1} <small class="muted">${esc(SPEAKER_TYPES[typeOf(ch)].short)} ${esc(where)}</small></span>
+      <span class="num-field"><input class="num dist" data-dist="${ch}" value="${dist[ch] ?? ''}" inputmode="decimal" enterkeyhint="next" autocomplete="off" placeholder="—" aria-label="Distancia de la salida ${ch + 1} en cm"><span class="unit">cm</span></span>
+      <span class="calc-res">${CALC.result?.[ch] != null ? `→ ${trimNum(CALC.result[ch].toFixed(2))} ms` : `${trimNum(d.ms.toFixed(2))} ms`}</span></div>`;
+  }).join('');
+  return `<details class="card calc" id="calc"${CALC.open ? ' open' : ''}>
+    <summary><b>Alineación temporal</b>${helpBtn('delaycalc')}</summary>
+    <p class="note">Distancia desde tu cabeza (sentado al volante) hasta cada parlante. La columna derecha muestra el retardo actual o el calculado.</p>
+    ${rows}
+    <div class="row" style="margin-top:10px"><button id="calc-go" class="primary">Calcular y aplicar</button><button id="calc-zero">Todo a 0</button></div>
+  </details>`;
+}
+function readDistances() {
+  const dist = {};
+  document.querySelectorAll('[data-dist]').forEach((el) => {
+    const v = parseNum(el.value);
+    if (Number.isFinite(v) && v > 0) dist[el.dataset.dist] = v;
+  });
+  lsSet('dist', dist);
+  return dist;
+}
+async function applyDelays(map, what) {
+  const list = Object.entries(map).map(([ch, ms]) => `salida ${+ch + 1}: ${trimNum(ms.toFixed(2))} ms`);
+  if (!list.length) { alert('Escribe al menos dos distancias.'); return; }
+  if (!confirm(`${what}\n\n${list.join('\n')}\n\n¿Aplicar?`)) return;
+  let fails = 0;
+  for (const [ch, ms] of Object.entries(map)) if (S.state.delays[ch].ms !== ms || S.state.delays[ch].bypass) { if (!(await setDelay(+ch, ms, false))) fails++; }
+  log(fails ? 'WARN' : 'OK', `Retardos aplicados${fails ? ` con ${fails} errores` : ''}.`);
+  CALC.result = null;
+  renderAll(); renderControl();
+}
+async function calcAndApply() {
+  const dist = readDistances();
+  if (Object.keys(dist).length < 2) { alert('Escribe la distancia de al menos dos parlantes.'); return; }
+  CALC.result = delaysFromDistances(dist);
+  const far = Object.entries(dist).sort((a, b) => b[1] - a[1])[0];
+  await applyDelays(CALC.result, `El más lejano es la salida ${+far[0] + 1} (${far[1]} cm) y queda sin retardo. Retardos:`);
+}
+
+// ---------------------------------------------------------------------------
+// Tonos de prueba (desde el teléfono) y escuchar una salida sola
+// ---------------------------------------------------------------------------
+const TONE = { ctx: null, nodes: [], kind: 'pink', freq: 1000, level: -12, playing: false, timer: null };
+const TONE_KINDS = { pink: 'Ruido rosa', bass: 'Graves (ruido 40–120 Hz)', sweep: 'Barrido 20 Hz–20 kHz (20 s)', sine: 'Tono fijo' };
+function stopTone() {
+  clearTimeout(TONE.timer);
+  TONE.nodes.forEach((n) => { try { n.stop?.(); } catch { /* ya parado */ } try { n.disconnect(); } catch { /* nada */ } });
+  TONE.nodes = [];
+  if (TONE.playing) { TONE.playing = false; renderToneButtons(); }
+}
+function playTone() {
+  stopTone();
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) { alert('Este navegador no puede generar sonido.'); return; }
+  const ctx = TONE.ctx ||= new AC();
+  ctx.resume?.();
+  const t0 = ctx.currentTime, out = ctx.createGain();
+  out.gain.setValueAtTime(0, t0);
+  out.gain.linearRampToValueAtTime(10 ** (TONE.level / 20), t0 + 0.3);
+  out.connect(ctx.destination);
+  const nodes = [out];
+  let src, last = out;
+  if (TONE.kind === 'pink' || TONE.kind === 'bass') {
+    const buf = ctx.createBuffer(1, Math.round(ctx.sampleRate * 6), ctx.sampleRate);
+    buf.getChannelData(0).set(pinkNoise(buf.length, 5));
+    src = ctx.createBufferSource(); src.buffer = buf; src.loop = true;
+    if (TONE.kind === 'bass') {
+      const hp = ctx.createBiquadFilter(), lp = ctx.createBiquadFilter();
+      hp.type = 'highpass'; hp.frequency.value = 40; lp.type = 'lowpass'; lp.frequency.value = 120;
+      hp.connect(lp); lp.connect(out); last = hp; nodes.push(hp, lp);
+      out.gain.linearRampToValueAtTime(10 ** ((TONE.level + 6) / 20), t0 + 0.3); // compensa la energía quitada
+    }
+  } else {
+    src = ctx.createOscillator(); src.type = 'sine';
+    if (TONE.kind === 'sweep') {
+      src.frequency.setValueAtTime(20, t0);
+      src.frequency.exponentialRampToValueAtTime(20000, t0 + 20);
+      TONE.timer = setTimeout(stopTone, 20200);
+    } else src.frequency.value = clamp(TONE.freq, 20, 20000);
+  }
+  src.connect(last);
+  src.start();
+  nodes.push(src);
+  TONE.nodes = nodes; TONE.playing = true;
+  renderToneButtons();
+}
+function renderToneButtons() {
+  const b = $('tone-play');
+  if (b) { b.textContent = TONE.playing ? '■ Detener' : '▶ Reproducir'; b.classList.toggle('primary', !TONE.playing); }
+}
+function toneHtml() {
+  return `<details class="card" id="tones"${TONE.open ? ' open' : ''}>
+    <summary><b>Tonos de prueba</b>${helpBtn('tones')}</summary>
+    <div class="row" style="margin-top:10px">
+      <select id="tone-kind" aria-label="Tipo de sonido">${Object.entries(TONE_KINDS).map(([k, v]) => `<option value="${k}"${k === TONE.kind ? ' selected' : ''}>${v}</option>`).join('')}</select>
+      <span class="num-field" id="tone-freq-box"${TONE.kind === 'sine' ? '' : ' hidden'}><input class="num" id="tone-freq" value="${TONE.freq}" inputmode="numeric" enterkeyhint="done" aria-label="Frecuencia del tono"><span class="unit">Hz</span></span>
+      <select id="tone-level" aria-label="Nivel">${[-24, -18, -12, -6].map((v) => `<option value="${v}"${v === TONE.level ? ' selected' : ''}>Nivel ${v} dB</option>`).join('')}</select>
+    </div>
+    <div class="row" style="margin-top:10px"><button id="tone-play" class="${TONE.playing ? '' : 'primary'}">${TONE.playing ? '■ Detener' : '▶ Reproducir'}</button></div>
+    <p class="note">Suena en el teléfono: conéctalo al estéreo para que salga por los parlantes. Usa <b>Solo</b> en cada salida para escucharla aislada.</p>
+  </details>`;
+}
+function bindTone(el) {
+  el.querySelector('#tones')?.addEventListener('toggle', (e) => { TONE.open = e.target.open; });
+  $('tone-kind')?.addEventListener('change', (e) => { TONE.kind = e.target.value; $('tone-freq-box').hidden = TONE.kind !== 'sine'; if (TONE.playing) playTone(); });
+  $('tone-level')?.addEventListener('change', (e) => { TONE.level = +e.target.value; if (TONE.playing) playTone(); });
+  $('tone-freq')?.addEventListener('change', (e) => { const f = parseNum(e.target.value); if (Number.isFinite(f)) TONE.freq = Math.round(clamp(f, 20, 20000)); e.target.value = TONE.freq; if (TONE.playing) playTone(); });
+  $('tone-play')?.addEventListener('click', () => (TONE.playing ? stopTone() : playTone()));
+}
+
+// Solo: silencia temporalmente las demás salidas (y lo recuerda por si se cierra la web).
+const SOLO = { ch: null, muted: [], busy: false };
+async function toggleSolo(ch) {
+  if (SOLO.busy) return;
+  SOLO.busy = true;
+  try {
+    const prev = SOLO.ch;
+    if (prev != null) await endSolo();
+    if (prev === ch) return;
+    const keep = withPartner(ch);
+    const toMute = (S.state.gains || []).map((_, c) => c).filter((c) => !keep.includes(c) && !S.state.gains[c].mute);
+    SOLO.ch = ch; SOLO.muted = toMute;
+    lsSet('solo', toMute);
+    log('INFO', `Solo salida ${keep.map((c) => c + 1).join(' y ')}: se silencian las demás.`);
+    for (const c of toMute) await setGain(c, { mute: true }, false, false);
+  } finally {
+    SOLO.busy = false;
+    renderAll(); renderUI();
+  }
+}
+async function endSolo(list = SOLO.muted) {
+  for (const c of list) if (S.state.gains?.[c]?.mute) await setGain(c, { mute: false }, false, false);
+  SOLO.ch = null; SOLO.muted = [];
+  lsSet('solo', null);
+}
+
+// ---------------------------------------------------------------------------
+// Memorias internas del DSP (presets del equipo)
+// ---------------------------------------------------------------------------
+async function rereadPresets() {
+  await transact(cmd.presetInfoGet(S.proId), 'PRESET_INFO_GET');
+  await transact(cmd.presetNamesGet(S.proId), 'PRESET_NAME_MULTI_GET');
+  renderAll(); renderInputs(); updateHero();
+}
+const presetName = (i) => (S.state.presets?.find((p) => p.index === i)?.name || '').trim();
+const presetUsed = (i) => { const pi = S.state.presetInfo; return !pi || !!(pi.validMask & (1 << i)) || !!presetName(i); };
+async function dspPresetLoad(i) {
+  if (!confirm(`Se cargará la memoria ${i + 1}${presetName(i) ? ` ("${presetName(i)}")` : ''} del DSP. Todo lo que suena ahora cambia a lo guardado allí (lo no guardado se pierde). Baja el volumen antes. ¿Continuar?`)) return;
+  if (await sendSet(cmd.presetLoad(S.proId, i), `Cargar memoria ${i + 1}`)) {
+    log('INFO', 'Releyendo la configuración de la memoria cargada…');
+    await readAll();
+  }
+}
+async function dspPresetSave(i) {
+  const cur = presetName(i);
+  let name = prompt(`Nombre para la memoria ${i + 1} (máximo 20 letras):`, cur || `Ajuste ${i + 1}`);
+  if (name == null) return;
+  name = name.trim().slice(0, 20) || `Ajuste ${i + 1}`;
+  if (presetUsed(i) && i !== S.state.presetInfo?.current && !confirm(`La memoria ${i + 1}${cur ? ` ("${cur}")` : ''} se sobrescribirá con la configuración actual. ¿Continuar?`)) return;
+  if (await sendSet(cmd.presetSave(S.proId, i, name), `Guardar memoria ${i + 1} "${name}"`)) await rereadPresets();
+}
+async function dspPresetStartup(i) {
+  if (!confirm(`¿Usar la memoria ${i + 1}${presetName(i) ? ` ("${presetName(i)}")` : ''} al encender el DSP?`)) return;
+  if (await sendSet(cmd.presetStartupSet(S.proId, i), `Memoria de arranque: ${i + 1}`)) {
+    await rereadPresets();
+    const ok = S.state.presetInfo?.startUp === i;
+    log(ok ? 'OK' : 'WARN', ok ? `Verificado: el DSP arrancará con la memoria ${i + 1}.` : 'El DSP aceptó el comando pero la memoria de arranque no cambió. Avísame para revisarlo.');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Pestaña Ajustes: memorias del DSP, entrada, mezclador y opciones del equipo
+// ---------------------------------------------------------------------------
+const INP = { mixOut: 0, mixOpen: false };
+function renderInputs() {
+  renderDspMem();
+  const el = $('inputs'), st = S.state;
+  if (!el || deferRender(el, renderInputs)) return;
+  if (!S.wChar || !st.master) { el.innerHTML = ''; return; }
+  const parts = [];
+  if (st.inSrc) {
+    const avail = (S.model?.inSrc || Object.keys(INPUT_SOURCES).map(Number)).filter((v) => v !== 0);
+    const opt = (sel, list) => list.map((v) => `<option value="${v}"${v === sel ? ' selected' : ''}>${esc(INPUT_SOURCES[v] ?? v)}</option>`).join('');
+    parts.push(`<div class="kv wide"><span>Fuente principal${helpBtn('insrc')}</span><select id="in-main">${opt(st.inSrc.main, avail.includes(st.inSrc.main) ? avail : [st.inSrc.main, ...avail])}</select></div>
+      <div class="kv wide"><span>Fuente de mezcla${helpBtn('mixsrc')}</span><select id="in-mix">${opt(st.inSrc.mix, [0, ...avail.filter((v) => v !== st.inSrc.main)])}</select></div>`);
+  }
+  if (st.srcAtten != null) parts.push(ctlHtml('atten', 'Atenuación de la fuente', st.srcAtten, 'atten'));
+  if (st.noiseGate) {
+    parts.push(`<div class="sep"></div><div class="kv wide"><span>Puerta de ruido${helpBtn('noisegate')}</span><label><input type="checkbox" id="ng-on"${st.noiseGate.bypass ? '' : ' checked'}> Activa</label></div>
+      ${st.noiseGate.bypass ? '' : ctlHtml('ngate', 'Umbral', st.noiseGate.thd)}`);
+  }
+  if (st.remote) {
+    parts.push(`<div class="sep"></div><div class="kv wide"><span>Retardo del remote${helpBtn('remote')}</span><span></span></div>
+      <div class="row"><label>Encendido <span class="num-field"><input class="num" id="rem-on" value="${st.remote.on}" inputmode="numeric"><span class="unit">ms</span></span></label>
+      <label>Apagado <span class="num-field"><input class="num" id="rem-off" value="${st.remote.off}" inputmode="numeric"><span class="unit">ms</span></span></label></div>`);
+  }
+  let mixer = '';
+  if (st.mix?.length) {
+    const o = clamp(INP.mixOut, 0, st.mix.length - 1);
+    const outOpts = st.mix.map((m) => `<option value="${m.ch}"${m.ch === o ? ' selected' : ''}>Salida ${m.ch + 1}${inUse(m.ch) ? ` · ${esc(SPEAKER_TYPES[typeOf(m.ch)].short)}` : ' · sin usar'}</option>`).join('');
+    const sum = st.mix[o].gains.reduce((a, b) => a + b, 0);
+    mixer = `<details class="card" id="mixer"${INP.mixOpen ? ' open' : ''}><summary><b>Mezclador</b>${helpBtn('mixer')}</summary>
+      <select id="mix-out" style="width:100%;margin-top:10px" aria-label="Salida del mezclador">${outOpts}</select>
+      ${sum ? '' : '<p class="note bad">Esta salida no recibe ninguna entrada: está muda.</p>'}
+      ${st.mix[o].gains.map((v, i) => ctlHtml(`mix:${o}:${i}`, esc(inputName(i)), v)).join('')}
+    </details>`;
+  }
+  el.innerHTML = `<div class="section-title">Entrada</div><section class="card">${parts.join('')}</section>${mixer}`;
+  $('in-main')?.addEventListener('change', (e) => {
+    const main = +e.target.value;
+    if (!confirm(`¿Cambiar la fuente principal a ${INPUT_SOURCES[main]}? Si no tiene señal, dejará de sonar.`)) { renderInputs(); return; }
+    setSources(main, main === st.inSrc.mix ? 0 : st.inSrc.mix);
+  });
+  $('in-mix')?.addEventListener('change', (e) => setSources(st.inSrc.main, +e.target.value));
+  $('ng-on')?.addEventListener('change', (e) => setNoiseGate({ bypass: !e.target.checked }));
+  const rem = () => {
+    const on = clampInt($('rem-on').value, 0, 65535, st.remote.on), off = clampInt($('rem-off').value, 0, 65535, st.remote.off);
+    if (on !== st.remote.on || off !== st.remote.off) setRemote(on, off); else renderInputs();
+  };
+  $('rem-on')?.addEventListener('change', rem);
+  $('rem-off')?.addEventListener('change', rem);
+  $('mix-out')?.addEventListener('change', (e) => { INP.mixOut = +e.target.value; renderInputs(); });
+  $('mixer')?.addEventListener('toggle', (e) => { INP.mixOpen = e.target.open; });
+}
+function renderDspMem() {
+  const el = $('dspmem'), st = S.state;
+  if (!el) return;
+  if (!S.wChar || !st.presets) { el.innerHTML = ''; return; }
+  const pi = st.presetInfo;
+  const rows = st.presets.map((p) => {
+    const i = p.index, cur = pi?.current === i, start = pi?.startUp === i, used = presetUsed(i);
+    return `<div class="mem${cur ? ' cur' : ''}"><div class="mem-name"><b>${i + 1}. ${used ? esc(presetName(i) || '(sin nombre)') : '<span class="muted">Vacía</span>'}</b>
+        <span>${cur ? '<span class="pill">Actual</span>' : ''}${start ? '<span class="pill gray">Arranque</span>' : ''}</span></div>
+      <div class="row">${!cur && used ? `<button data-mem-load="${i}" class="primary">Cargar</button>` : ''}
+        <button data-mem-save="${i}">${cur ? 'Guardar / renombrar' : 'Guardar aquí'}</button>
+        ${!start && used ? `<button data-mem-start="${i}">Usar al encender</button>` : ''}</div></div>`;
+  }).join('');
+  el.innerHTML = `<div class="section-title"><span>Memorias del DSP${helpBtn('dspmem')}</span></div><section class="card">${rows}
+    <p class="note">Los cambios que haces se aplican al momento y el DSP los conserva al apagarse. Guárdalos en una memoria para poder volver a ellos.</p></section>`;
+  el.querySelectorAll('[data-mem-load]').forEach((b) => b.addEventListener('click', () => dspPresetLoad(+b.dataset.memLoad).catch((e) => log('ERR', e.message))));
+  el.querySelectorAll('[data-mem-save]').forEach((b) => b.addEventListener('click', () => dspPresetSave(+b.dataset.memSave).catch((e) => log('ERR', e.message))));
+  el.querySelectorAll('[data-mem-start]').forEach((b) => b.addEventListener('click', () => dspPresetStartup(+b.dataset.memStart).catch((e) => log('ERR', e.message))));
 }
 
 // ---------------------------------------------------------------------------
@@ -2915,6 +3594,20 @@ function init() {
     $(id).addEventListener('change', (e) => { try { localStorage.setItem(`dsp-web:${id}`, e.target.checked ? '1' : '0'); } catch { /* nada */ } });
   }
   bindControls();
+  // Ayuda (?) — en captura para que no active la tarjeta o el control que la contiene
+  document.addEventListener('click', (e) => {
+    const h = e.target.closest?.('[data-help]');
+    if (!h) return;
+    e.preventDefault(); e.stopPropagation();
+    openHelp(h.dataset.help);
+  }, true);
+  $('help-ok').addEventListener('click', closeHelp);
+  $('help').addEventListener('click', (e) => { if (e.target.id === 'help') closeHelp(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('help').hidden) closeHelp(); });
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest?.('[data-ab]');
+    if (b && !b.disabled) setEqCompare(b.dataset.ab === 'off').catch((er) => log('ERR', er.message));
+  });
   if (!navigator.bluetooth) $('nobt').hidden = false;
   let tab = 'home';
   try { tab = localStorage.getItem('dsp-web:tab') || 'home'; } catch { /* nada */ }

@@ -155,6 +155,8 @@ export const cmd = {
     return buildFrame(a, CMD.PRESET_SAVE, [idx, ...bytes]);
   },
   presetDelete: (a, idx) => buildFrame(a, CMD.PRESET_DEL, [idx]),
+  // Preset con el que arranca el equipo (🔶 deducido: PRESET_INFO_SET con un solo byte).
+  presetStartupSet: (a, idx) => buildFrame(a, CMD.PRESET_INFO_SET, [idx]),
 
   masterVolGet: (a) => buildFrame(a, CMD.MASTERVOL_GET),
   masterVolSet: (a, { gainDb, mute = false, phase = 0 }) =>
@@ -182,6 +184,8 @@ export const cmd = {
       ...bands.flatMap((b) => [...u16(b.fc), ...db100(b.gainDb), ...u16(Math.round(b.q * 100)), b.type || 0, b.bypass ? 1 : 0]),
     ]),
   eqReset: (a, ch) => buildFrame(a, CMD.EQ_RESET, [GROUP_OUT, ch]),
+  // Bypass de todas las bandas de una salida: G, ch, n, n × bypass.
+  eqBypassSet: (a, ch, n, bypass) => buildFrame(a, CMD.EQ_BYPASS_SET, [GROUP_OUT, ch, n, ...Array(n).fill(bypass ? 1 : 0)]),
 
   hpfMultiGet: (a, outCount) => buildFrame(a, CMD.HPF_MULTI_GET, [GROUP_OUT, outCount]),
   lpfMultiGet: (a, outCount) => buildFrame(a, CMD.LPF_MULTI_GET, [GROUP_OUT, outCount]),
