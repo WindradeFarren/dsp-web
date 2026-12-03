@@ -78,6 +78,26 @@ button {
   background: var(--panel2); color: var(--text); cursor: pointer;
 }
 button.primary { background: var(--accent); color: var(--accent-text); font-weight: 600; }
+button { transition: transform .08s ease, filter .12s ease, background-color .15s ease; -webkit-tap-highlight-color: transparent; }
+button:not(:disabled):active { transform: scale(.95); filter: brightness(1.25); }
+button.working { opacity: .8; }
+.spin { display: inline-block; width: 13px; height: 13px; margin-right: 7px; vertical-align: -2px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .7s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.quick-save { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; margin-top: 12px; padding: 12px 16px; font-weight: 600; border-radius: 12px; background: var(--accent); color: var(--accent-text); }
+.quick-save span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.toast { position: fixed; left: 50%; top: calc(env(safe-area-inset-top) + 12px); z-index: 80; display: flex; align-items: center; gap: 10px;
+  max-width: calc(100vw - 32px); padding: 12px 18px; border-radius: 14px; background: rgba(44, 44, 46, .97); color: var(--text); font-size: 15px; font-weight: 500;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, .55); pointer-events: none; opacity: 0; transform: translate(-50%, -16px) scale(.96); transition: opacity .2s ease, transform .25s cubic-bezier(.2, .9, .3, 1.3); }
+.toast.show { opacity: 1; transform: translate(-50%, 0) scale(1); }
+.toast-ico { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; min-width: 24px; border-radius: 50%; font-weight: 700; font-size: 14px; background: var(--panel3); }
+.toast.ok .toast-ico { background: var(--ok); color: #000; }
+.toast.err .toast-ico { background: var(--bad); color: #fff; }
+.toast.busy .toast-ico { animation: spin 1s linear infinite; }
+.solo-picks { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.solo-pick { display: inline-flex; align-items: center; gap: 6px; padding: 9px 12px; font-weight: 600; }
+.solo-pick small { font-weight: 400; color: var(--muted); }
+.solo-pick.on { background: var(--accent); color: var(--accent-text); }
+.solo-pick.on small { color: inherit; opacity: .8; }
 button.ghost { background: transparent; color: var(--accent); padding: 9px 4px; }
 button:disabled { opacity: .4; cursor: not-allowed; }
 button[hidden] { display: none; }
@@ -1376,14 +1396,14 @@ const HELP = {
   eqmode: { t: 'Modo de arrastre', b: '<p><b>Cuerda</b>: al arrastrar un punto, los vecinos lo acompañan suavemente (curvas naturales). El ancho decide cuántos vecinos se mueven.</p><p><b>Una banda</b>: solo se mueve el punto que tocas.</p>' },
   eqparam: { t: 'Frecuencia y Q de la banda', b: '<p>Cada una de las 31 bandas del DSP es un filtro que puedes mover:</p><p><b>Frecuencia</b>: el centro del filtro. Muévelo para apuntar exactamente a un pico o un hueco.</p><p><b>Q</b>: el ancho. Q alto (8–15) = filtro estrecho, para corregir un pico concreto; Q bajo (0,5–2) = cambio amplio y suave.</p><p>En la vista General el cambio se aplica a esa banda en todas las salidas. "Restablecer" vuelve a la frecuencia y Q de fábrica.</p>' },
   eqpresets: { t: 'Mis ecualizaciones', b: '<p>Curvas del EQ general guardadas con nombre en este teléfono, sin límite de cantidad.</p><p>Puedes importar archivos de Equalizer APO, REW, AutoEq (GraphicEQ o paramétrico) o CSV, y exportar en formato GraphicEQ para compartir.</p>' },
-  autoeq: { t: 'Ecualización automática', b: '<p>Mide con el micrófono cómo suena el auto con ruido rosa y propone una curva para acercarse a la curva objetivo.</p><p>Es una ayuda para empezar: revisa la propuesta antes de aplicarla y ajusta a oído.</p>' },
+  autoeq: { t: 'Ecualización automática', b: '<p>Mide con el micrófono cómo suena el auto con ruido rosa y propone una curva para acercarse a la curva objetivo.</p><p><b>Micrófono:</b> por defecto se usa el del teléfono, no el del auto (CarPlay o Bluetooth), que suele ser de baja calidad. Toca <b>Ver micrófonos</b> para elegir otro. Algunas versiones de iOS no dejan elegir mientras CarPlay está conectado; la línea "Micrófono:" que aparece tras medir dice cuál se usó.</p><p>Es una ayuda para empezar: revisa la propuesta antes de aplicarla y ajusta a oído.</p>' },
   link: { t: 'Enlazar izquierda y derecha', b: '<p>Une cada parlante izquierdo con su pareja derecha (mismo lugar y mismo tipo; por ejemplo, tweeter izq. con tweeter der.).</p><p>Con el enlace activo, al cambiar en una de las dos la <b>ganancia, el silencio, los filtros, el tipo de parlante o su EQ propio</b>, la otra queda igual.</p><p>El interruptor enlaza o separa <b>todas</b> las parejas; debajo puedes enlazar cada pareja por separado (por ejemplo, tweeters enlazados y traseros sueltos).</p><p>La ganancia se copia como ganancia propia: si hay balance en el mapa del auto, cada lado conserva el suyo.</p><p>No se enlazan la fase ni el retardo, porque normalmente deben ser distintos en cada lado.</p>' },
   delay: { t: 'Distancia y retardo', b: '<p>Escribe la <b>distancia</b> desde tu cabeza hasta este parlante, en centímetros: es la misma que en <b>Auto → Distancias</b> (si no la mediste, se usa la estimada para tu vehículo).</p><p>Con las distancias de todos, la app calcula el <b>retardo</b> de cada salida: el parlante más lejano queda en 0 y los más cercanos esperan lo justo para que el sonido de todos llegue a la vez. Al cambiar una distancia se recalculan todos los retardos.</p><p>1 ms equivale a unos 34 cm.</p>' },
   delaycalc: { t: 'Alineación por distancias', b: '<p>1. Siéntate en tu posición y mide con una cinta la distancia desde el centro de tu cabeza (entre las orejas) hasta cada parlante, en centímetros.</p><p>2. Escríbelas y pulsa <b>Calcular y aplicar</b>: el parlante más lejano queda sin retardo y los demás se retrasan lo necesario para que todo llegue a la vez.</p><p>Si dejas una casilla en blanco se usa la distancia <b>estimada</b> (en gris) según el tipo de vehículo y el asiento; medir siempre es más exacto. Después puedes afinar a oído en Salidas.</p>' },
   car: { t: 'Tu vehículo', b: '<p>Elige la forma del vehículo, de qué lado va el volante y desde qué asiento escuchas. Con eso la web dibuja el mapa, coloca cada parlante según cómo está declarado en el DSP (delantero/trasero, izquierdo/derecho, tipo) y estima su distancia a tu cabeza.</p><p>Las posiciones son aproximadas; para los retardos, mejor escribe las distancias medidas.</p>' },
   fade: { t: 'Balance y fader', b: '<p>Arrastra el punto rojo sobre el auto hacia donde quieres que se concentre el sonido.</p><p><b>Hacia atrás</b> se bajan los parlantes delanteros (suenan más los traseros); <b>hacia adelante</b>, al revés. <b>Hacia un lado</b> se baja el lado contrario. A mitad de camino el lado contrario queda 6 dB más bajo; en el borde, casi mudo.</p><p>Es una capa aparte: no toca el ecualizador ni tu ganancia propia de cada salida, y "Centrar" la deja como estaba. El subwoofer no cambia.</p>' },
   tones: { t: 'Tonos de prueba', b: '<p>Genera sonidos de prueba en el teléfono. Para que salgan por los parlantes del auto, el teléfono tiene que estar reproduciendo por el estéreo (Bluetooth o cable).</p><p><b>Ruido rosa</b>: para comparar niveles entre parlantes. <b>Graves (ruido 40–120 Hz)</b>: para comprobar la fase del subwoofer y de los medio-graves. <b>Barrido</b>: recorre de 20 Hz a 20 kHz para encontrar ruidos o resonancias. <b>Tono fijo</b>: una sola frecuencia.</p><p>Empieza con el volumen del estéreo bajo.</p>' },
-  solo: { t: 'Escuchar solo esta salida', b: '<p>Silencia temporalmente las demás salidas para oír solo esta (y su pareja si el enlace izquierda/derecha está activo). Vuelve a pulsar para recuperar todas.</p><p><b>Prueba de fase</b>: con "Graves" sonando y dos parlantes juntos (por ejemplo, el sub y los medio-graves), activa y desactiva "Invertir fase" en uno de ellos: la opción correcta es la que suena con <b>más bajo</b>.</p><p>Si cierras la web con una salida en solo, al volver te ofrecerá restaurar.</p>' },
+  solo: { t: 'Probar parlantes (solo)', b: '<p>Silencia temporalmente las demás salidas para oír solo esta (y su pareja si está enlazada). Vuelve a pulsar, o toca <b>Todas</b>, para recuperarlas. En la tarjeta <b>Probar parlantes</b> de Salidas tienes un botón por salida o pareja: tócalos uno tras otro para revisar cada parlante.</p><p>Las salidas que ya estaban silenciadas antes de la prueba siguen silenciadas al terminar.</p><p><b>Prueba de fase</b>: con "Graves" sonando y dos parlantes juntos (por ejemplo, el sub y los medio-graves), activa y desactiva "Invertir fase" en uno de ellos: la opción correcta es la que suena con <b>más bajo</b>.</p><p>Si cierras la web con una salida en solo, al volver te ofrecerá restaurar.</p>' },
   gain: { t: 'Ganancia de la salida', b: '<p>Nivel de esta salida respecto a las demás. Sirve para equilibrar parlantes (por ejemplo, bajar un tweeter que suena demasiado fuerte).</p><p>El DSP admite de −60 a +6 dB. Subir por encima de 0 dB puede saturar; es mejor bajar los que sobran.</p>' },
   phase: { t: 'Invertir fase', b: '<p>Invierte la polaridad de la salida (como cruzar sus cables + y −).</p><p>Si dos parlantes que reproducen las mismas frecuencias están en fase contraria, se anulan y se pierde bajo. Usa "Tonos de prueba" → "Graves" y deja la opción que suene con más bajo.</p>' },
   spktype: { t: 'Tipo de parlante', b: '<p>Indica qué parlante está conectado a la salida. Con esto la web:</p><p>• propone filtros de paso alto/bajo adecuados,<br>• aplica el EQ general solo en sus frecuencias,<br>• y avisa si un tweeter queda sin protección.</p><p>"Sin usar" excluye la salida de los ajustes comunes.</p>' },
@@ -2635,7 +2655,7 @@ function renderHome() {
           <div class="tile-name">Espacio ${i + 1}</div><div class="tile-sub">Guardar aquí</div></button>`;
   }).join('');
   const act = activeSlot();
-  parts.push(`<div class="section-title"><span>Mis ajustes${helpBtn('slots')}</span><span>${act != null ? `<button class="linkbtn" id="btn-slot-quick">Guardar en "${esc(lsGet(`slot${act}`, null).name)}"</button>` : ''}<button class="linkbtn" data-go="set">Ver todo</button></span></div><div class="shelf">${tiles}</div>`);
+  parts.push(`<div class="section-title"><span>Mis ajustes${helpBtn('slots')}</span><span><button class="linkbtn" data-go="set">Ver todo</button></span></div><div class="shelf">${tiles}</div>${act != null ? `<button class="quick-save" id="btn-slot-quick"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3h11l3 3v15H5z"/><path d="M8 3v6h8V3M8 21v-7h8v7"/></svg><span>Guardar cambios en "${esc(lsGet(`slot${act}`, null).name)}"</span></button>` : ''}`);
   el.innerHTML = parts.join('');
   $('btn-mute').addEventListener('click', () => setMaster({ mute: !S.state.master.mute }));
   $('btn-solo-end')?.addEventListener('click', () => toggleSolo(SOLO.ch).catch((e) => log('ERR', e.message)));
@@ -2684,6 +2704,7 @@ function renderControl() {
   }).join('');
   el.innerHTML = `<p class="note" style="margin:0 2px 12px">El volumen maestro sube o baja todo; la ganancia de cada salida equilibra unos parlantes con otros. Al elegir el tipo de parlante se proponen sus filtros. Baja el volumen antes de cambiar filtros.</p>
     ${linkCardHtml()}
+    ${soloCardHtml()}
     ${toneHtml()}
     ${subCardHtml()}
     <section class="card"><div class="kv wide"><span>Alineación temporal y balance</span><button data-go="car">Abrir mapa</button></div>
@@ -2698,6 +2719,8 @@ function renderControl() {
   }));
   bindTone(el);
   bindSubCard(el);
+  el.querySelectorAll('[data-solo-grp]').forEach((b) => b.addEventListener('click', () => toggleSolo(+b.dataset.soloGrp).catch((e) => log('ERR', e.message))));
+  $('solo-all')?.addEventListener('click', () => { if (SOLO.ch != null) toggleSolo(SOLO.ch).catch((e) => log('ERR', e.message)); });
   el.querySelectorAll('[data-solo]').forEach((b) => b.addEventListener('click', () => toggleSolo(+b.dataset.solo).catch((er) => log('ERR', er.message))));
   el.querySelectorAll('.spk-type').forEach((x) => x.addEventListener('change', (e) => setSpeakerType(+e.target.dataset.ch, e.target.value)));
   el.querySelectorAll('.ch-mute').forEach((x) => x.addEventListener('change', (e) => setGain(+e.target.dataset.ch, { mute: e.target.checked })));
@@ -2851,13 +2874,65 @@ const autoDur = (s) => (window.__AUTOEQ_FAST ? Math.min(s, 0.6) : s); // las pru
 const autoFcs = () => S.state.eq[eqChannels()[0]].map((b) => b.fc);
 function setAutoStatus(t) { AUTO.status = t; const el = $('auto-status'); if (el) el.textContent = t; }
 
+// Elección del micrófono: el del teléfono (recomendado) en vez del del auto (CarPlay/Bluetooth).
+const MIC = { list: [] };
+const PHONE_MIC = /iphone|ipad|built.?in|integrad|interno|phone|teléfono|default|predeterminado/i;
+const CAR_MIC = /carplay|bluetooth|hands.?free|manos libres|car|auto|hfp/i;
+const micPref = () => { try { return localStorage.getItem('dsp-web:micId') || 'phone'; } catch { return 'phone'; } };
+async function listMics() {
+  try { MIC.list = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput'); } catch { MIC.list = []; }
+  return MIC.list;
+}
+// Busca los micrófonos (pide permiso una vez para poder ver sus nombres).
+async function scanMics() {
+  if (!navigator.mediaDevices?.getUserMedia) { alert('Este navegador no permite usar el micrófono.'); return; }
+  try {
+    const st = await navigator.mediaDevices.getUserMedia({ audio: true });
+    st.getTracks().forEach((t) => t.stop());
+  } catch (e) { alert(`Sin acceso al micrófono: ${errText(e)}`); return; }
+  await listMics();
+  log('INFO', `Micrófonos: ${MIC.list.map((d) => d.label || '(sin nombre)').join(' · ') || 'ninguno'}`);
+  renderAutoEq();
+}
+const micName = (d, i) => d.label || `Micrófono ${i + 1}`;
+function micChoice() {
+  const pref = micPref();
+  if (pref === 'auto') return null;
+  if (pref !== 'phone') return MIC.list.find((d) => d.deviceId === pref) ? pref : null;
+  // "El del teléfono": el que tenga nombre de micrófono interno y no de auto.
+  const d = MIC.list.find((x) => PHONE_MIC.test(x.label) && !CAR_MIC.test(x.label)) || MIC.list.find((x) => x.label && !CAR_MIC.test(x.label));
+  return d?.deviceId || null;
+}
+function micSelectHtml(dis) {
+  const pref = micPref();
+  const opts = [['phone', 'Micrófono del teléfono (recomendado)'], ['auto', 'El que elija el teléfono'], ...MIC.list.map((d, i) => [d.deviceId, micName(d, i)])]
+    .map(([v, t]) => `<option value="${esc(v)}"${v === pref ? ' selected' : ''}>${esc(t)}</option>`).join('');
+  return `<div class="row" style="margin-top:4px"><select id="auto-mic" aria-label="Micrófono"${dis}>${opts}</select><button id="auto-mic-scan"${dis}>${MIC.list.length ? 'Actualizar' : 'Ver micrófonos'}</button></div>`;
+}
+
 async function openMic() {
   if (!navigator.mediaDevices?.getUserMedia) throw new Error('Este navegador no permite usar el micrófono.');
   const ctx = new (window.AudioContext || window.webkitAudioContext)();
   ctx.resume().catch(() => {});
   let stream;
+  const base = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+    if (!MIC.list.some((d) => d.label)) await listMics();
+    let id = micChoice();
+    if (id == null && micPref() === 'phone' && !MIC.list.some((d) => d.label)) {
+      // Aún sin nombres: se abre una vez para obtener permiso y luego se elige el del teléfono.
+      const st = await navigator.mediaDevices.getUserMedia({ audio: base });
+      st.getTracks().forEach((t) => t.stop());
+      await listMics();
+      id = micChoice();
+    }
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: id ? { ...base, deviceId: { exact: id } } : base });
+    } catch (e) {
+      if (!id) throw e;
+      log('WARN', `No se pudo abrir el micrófono elegido (${errText(e)}); se usa el predeterminado.`);
+      stream = await navigator.mediaDevices.getUserMedia({ audio: base });
+    }
   } catch (e) { ctx.close().catch(() => {}); throw new Error(`Sin acceso al micrófono: ${errText(e)}`); }
   if (ctx.state !== 'running') await ctx.resume().catch(() => {});
   const an = ctx.createAnalyser();
@@ -3019,9 +3094,10 @@ function renderAutoEq() {
       ${phone ? '' : `<button id="auto-noise"${dis}>Medir silencio</button>`}
       <button id="auto-measure" class="primary"${dis}>${n ? 'Medir otra posición' : 'Medir'}</button>
     </div>
+    ${micSelectHtml(dis)}
     <div class="meter" style="margin-top:12px"><div id="auto-meter"></div></div>
     <p class="note" id="auto-status">${esc(AUTO.status)}</p>
-    ${AUTO.mic ? `<p class="note">Micrófono: ${esc(AUTO.mic)}${AUTO.lowRate ? ' — parece el micrófono del auto (Bluetooth), que es de baja calidad. Desconecta el Bluetooth o usa la opción "Desde el estéreo".' : ''}</p>` : ''}
+    ${AUTO.mic ? `<p class="note">Micrófono: ${esc(AUTO.mic)}${AUTO.lowRate ? ' — parece el micrófono del auto (CarPlay/Bluetooth), que es de baja calidad. Elige "Micrófono del teléfono" arriba; si el teléfono no lo permite, usa la opción "Desde el estéreo".' : ''}</p>` : ''}
     ${p ? `
     <svg id="auto-svg" class="auto-svg" viewBox="0 0 640 300" role="img" aria-label="Respuesta medida y corrección"></svg>
     <p class="note auto-legend"><span class="lg-meas">━ Medido</span> <span class="lg-target">┅ Objetivo</span> <span class="lg-result">━ Con la corrección</span></p>
@@ -3037,6 +3113,8 @@ function renderAutoEq() {
   }));
   $('auto-target').addEventListener('change', (e) => { AUTO.target = e.target.value; lsSet('autoTarget', AUTO.target); computeProposal(); renderAutoEq(); });
   $('auto-noise')?.addEventListener('click', () => autoMeasure('noise'));
+  $('auto-mic').addEventListener('change', (e) => { try { localStorage.setItem('dsp-web:micId', e.target.value); } catch { /* nada */ } });
+  $('auto-mic-scan').addEventListener('click', () => scanMics().catch((er) => log('ERR', er.message)));
   $('auto-measure').addEventListener('click', () => autoMeasure(phone ? 'full' : 'listen'));
   $('auto-apply')?.addEventListener('click', autoApply);
   $('auto-reset')?.addEventListener('click', () => { AUTO.meas = []; AUTO.proposal = null; AUTO.status = ''; renderAutoEq(); });
@@ -3102,6 +3180,25 @@ function snapshotNow(name) {
 }
 // Espacio en uso: el último que se cargó o guardó. Guardar en él sobrescribe sin preguntar.
 const activeSlot = () => { const v = lsGet('activeSlot', null); return Number.isInteger(v) && lsGet(`slot${v}`, null) ? v : null; };
+// Aviso flotante breve (✓ guardado, ✗ error…) para confirmar acciones que no cambian lo que se ve.
+function toast(kind, text, ms = 2400) {
+  let t = $('toast');
+  if (!t) { t = document.createElement('div'); t.id = 'toast'; t.setAttribute('role', 'status'); t.setAttribute('aria-live', 'polite'); document.body.append(t); }
+  t.className = `toast ${kind}`;
+  t.innerHTML = `<span class="toast-ico">${kind === 'ok' ? '✓' : kind === 'err' ? '✕' : '…'}</span><span>${esc(text)}</span>`;
+  void t.offsetWidth; // reinicia la animación
+  t.classList.add('show');
+  clearTimeout(toast.timer);
+  if (kind !== 'busy') toast.timer = setTimeout(() => t.classList.remove('show'), ms);
+  navigator.vibrate?.(kind === 'err' ? [30, 60, 30] : 15);
+}
+// Marca un botón como "trabajando" mientras dura la acción (por si la pantalla no se redibuja).
+async function busyButton(btn, text, fn) {
+  const old = btn?.innerHTML;
+  if (btn) { btn.disabled = true; btn.classList.add('working'); btn.innerHTML = `<span class="spin"></span>${esc(text)}`; }
+  try { return await fn(); } finally { if (btn?.isConnected) { btn.disabled = false; btn.classList.remove('working'); btn.innerHTML = old; } }
+}
+
 function saveSlot(i) {
   const cur = lsGet(`slot${i}`, null);
   let name = cur?.name;
@@ -3112,8 +3209,8 @@ function saveSlot(i) {
     name = name.trim() || `Mi ajuste ${i + 1}`;
   }
   const snap = snapshotNow(name);
-  if (lsSet(`slot${i}`, snap)) { lsSet('activeSlot', i); log('OK', `Guardado "${snap.name}" en el espacio ${i + 1}.`); }
-  else log('ERR', 'El navegador no permitió guardar (¿modo privado?). Usa "Exportar".');
+  if (lsSet(`slot${i}`, snap)) { lsSet('activeSlot', i); log('OK', `Guardado "${snap.name}" en el espacio ${i + 1}.`); toast('ok', `Guardado en "${snap.name}"`); }
+  else { log('ERR', 'El navegador no permitió guardar (¿modo privado?). Usa "Exportar".'); toast('err', 'No se pudo guardar en este navegador'); }
   renderPresets(); renderHome();
 }
 async function applySnapshot(p, slot = null) {
@@ -3139,6 +3236,7 @@ async function applySnapshot(p, slot = null) {
   }
   log(fails ? 'WARN' : 'OK', `"${p.name}" aplicado${fails ? ` con ${fails} errores` : ''}. Releyendo para comprobar…`);
   await readAll();
+  toast(fails ? 'err' : 'ok', fails ? `"${p.name}" cargado con ${fails} errores` : `"${p.name}" cargado`);
 }
 function exportSnapshot(snap) {
   const text = JSON.stringify(snap);
@@ -3228,7 +3326,7 @@ function undoSnap() {
   };
 }
 function undoNote(frame, label) {
-  if (UNDO.restoring || AB.busy) return;
+  if (UNDO.restoring || AB.busy || SOLO.busy) return; // las pruebas de "solo" se deshacen con su propio botón
   const c = frame[4] | (frame[5] << 8);
   if (!UNDO_CMDS.has(c)) return;
   if (!UNDO.open) UNDO.open = { label };
@@ -3275,6 +3373,7 @@ async function undoLast() {
     renderAll(); renderUI(); renderEq(); renderUndo();
   }
   log(fails ? 'WARN' : 'OK', `Deshecho: ${e.label}${fails ? ` (${fails} errores)` : ''}.`);
+  toast(fails ? 'err' : 'ok', `Deshecho: ${undoText(e.label)}`, 1600);
 }
 async function undoRestore({ dev: d, loc: l }) {
   const st = S.state, a = S.proId;
@@ -3390,7 +3489,9 @@ async function savePreset() {
   const p = S.state.presets?.find((x) => x.index === pi.current);
   const name = (p?.name || String(pi.current + 1)).trim();
   if (!confirm(`Se guardará la configuración actual en el preset ${pi.current + 1} ("${name}"), sobrescribiéndolo. ¿Continuar?`)) return;
-  await sendSet(cmd.presetSave(S.proId, pi.current, name), `Guardar preset ${pi.current + 1}`);
+  toast('busy', 'Guardando…');
+  const ok = await sendSet(cmd.presetSave(S.proId, pi.current, name), `Guardar preset ${pi.current + 1}`);
+  toast(ok ? 'ok' : 'err', ok ? `Guardado en la memoria ${pi.current + 1} del DSP` : 'No se pudo guardar');
 }
 
 // ---------------------------------------------------------------------------
@@ -3488,6 +3589,7 @@ async function applySafeSub() {
   const b = st.booster?.[BOOST_SUB];
   if (b && b.db > p.boosterMax) await setBooster(BOOST_SUB, p.boosterMax);
   log(fails ? 'WARN' : 'OK', `Parámetros seguros de "${p.name}" aplicados${fails ? ` con ${fails} errores` : ''}.`);
+  toast(fails ? 'err' : 'ok', fails ? `Sub: ${fails} errores al aplicar` : `Parámetros seguros de "${p.name}" aplicados`);
   renderAll(); renderUI(); renderEq();
 }
 
@@ -3952,6 +4054,7 @@ async function applyDelays(map, what) {
   let fails = 0;
   for (const [ch, ms] of Object.entries(map)) if (S.state.delays[ch].ms !== ms || S.state.delays[ch].bypass) { if (!(await setDelay(+ch, ms, false))) fails++; }
   log(fails ? 'WARN' : 'OK', `Retardos aplicados${fails ? ` con ${fails} errores` : ''}.`);
+  toast(fails ? 'err' : 'ok', fails ? `Retardos: ${fails} errores` : 'Retardos aplicados');
   SCENE.result = null;
   renderAll(); renderControl(); renderScene();
 }
@@ -4039,9 +4142,37 @@ function bindTone(el) {
 
 // Solo: silencia temporalmente las demás salidas (y lo recuerda por si se cierra la web).
 const SOLO = { ch: null, muted: [], busy: false };
+// Tarjeta "Probar parlantes": un botón por salida o por pareja enlazada. Al tocarlo suena solo ese
+// grupo (las demás se silencian); al tocarlo otra vez, o en "Todas", vuelven todas.
+function soloGroups() {
+  const seen = new Set(), out = [];
+  for (const ch of (S.state.gains || []).map((_, c) => c).filter(inUse)) {
+    if (seen.has(ch)) continue;
+    const g = withPartner(ch).sort((a, b) => a - b);
+    g.forEach((c) => seen.add(c));
+    out.push(g);
+  }
+  return out;
+}
+function soloCardHtml() {
+  const groups = soloGroups();
+  if (!groups.length) return '';
+  const active = SOLO.ch != null ? withPartner(SOLO.ch) : [];
+  const btn = (g) => {
+    const on = g.some((c) => active.includes(c)), t = typeOf(g[0]);
+    return `<button class="solo-pick${on ? ' on' : ''}" data-solo-grp="${g[0]}" aria-pressed="${on}"${SOLO.busy ? ' disabled' : ''}><span class="dot" style="background:var(--c-${t})"></span>${g.map((c) => c + 1).join('+')} <small>${esc(SPEAKER_TYPES[t].short)}</small></button>`;
+  };
+  return `<section class="card" id="solo-card">
+    <div class="kv wide"><span>Probar parlantes${helpBtn('solo')}</span><button id="solo-all"${SOLO.ch == null || SOLO.busy ? ' disabled' : ''}>Todas</button></div>
+    <div class="solo-picks">${groups.map(btn).join('')}</div>
+    <p class="note" style="margin-bottom:0">${SOLO.busy ? 'Cambiando…' : SOLO.ch != null ? `Suena solo ${active.length > 1 ? 'la pareja' : 'la salida'} ${active.map((c) => c + 1).join(' y ')}. Toca otra para cambiar o "Todas" para volver.` : 'Toca una salida (o pareja enlazada) para escucharla sola; las demás se silencian.'}</p>
+  </section>`;
+}
+
 async function toggleSolo(ch) {
   if (SOLO.busy) return;
   SOLO.busy = true;
+  renderControl();
   try {
     const prev = SOLO.ch;
     if (prev != null) await endSolo();
@@ -4075,10 +4206,12 @@ const presetName = (i) => (S.state.presets?.find((p) => p.index === i)?.name || 
 const presetUsed = (i) => { const pi = S.state.presetInfo; return !pi || !!(pi.validMask & (1 << i)) || !!presetName(i); };
 async function dspPresetLoad(i) {
   if (!confirm(`Se cargará la memoria ${i + 1}${presetName(i) ? ` ("${presetName(i)}")` : ''} del DSP. Todo lo que suena ahora cambia a lo guardado allí (lo no guardado se pierde). Baja el volumen antes. ¿Continuar?`)) return;
+  toast('busy', `Cargando la memoria ${i + 1}…`);
   if (await sendSet(cmd.presetLoad(S.proId, i), `Cargar memoria ${i + 1}`)) {
     log('INFO', 'Releyendo la configuración de la memoria cargada…');
     await readAll();
-  }
+    toast('ok', `Memoria ${i + 1} cargada`);
+  } else toast('err', `No se pudo cargar la memoria ${i + 1}`);
 }
 async function dspPresetSave(i) {
   const cur = presetName(i);
@@ -4086,7 +4219,9 @@ async function dspPresetSave(i) {
   if (name == null) return;
   name = name.trim().slice(0, 20) || `Ajuste ${i + 1}`;
   if (presetUsed(i) && i !== S.state.presetInfo?.current && !confirm(`La memoria ${i + 1}${cur ? ` ("${cur}")` : ''} se sobrescribirá con la configuración actual. ¿Continuar?`)) return;
-  if (await sendSet(cmd.presetSave(S.proId, i, name), `Guardar memoria ${i + 1} "${name}"`)) await rereadPresets();
+  toast('busy', `Guardando en la memoria ${i + 1}…`);
+  if (await sendSet(cmd.presetSave(S.proId, i, name), `Guardar memoria ${i + 1} "${name}"`)) { await rereadPresets(); toast('ok', `Guardado en la memoria ${i + 1} del DSP ("${name}")`); }
+  else toast('err', `No se pudo guardar en la memoria ${i + 1}`);
 }
 async function dspPresetStartup(i) {
   if (!confirm(`¿Usar la memoria ${i + 1}${presetName(i) ? ` ("${presetName(i)}")` : ''} al encender el DSP?`)) return;
@@ -4094,7 +4229,8 @@ async function dspPresetStartup(i) {
     await rereadPresets();
     const ok = S.state.presetInfo?.startUp === i;
     log(ok ? 'OK' : 'WARN', ok ? `Verificado: el DSP arrancará con la memoria ${i + 1}.` : 'El DSP aceptó el comando pero la memoria de arranque no cambió. Avísame para revisarlo.');
-  }
+    toast(ok ? 'ok' : 'err', ok ? `Al encender se usará la memoria ${i + 1}` : 'La memoria de arranque no cambió');
+  } else toast('err', 'No se pudo cambiar la memoria de arranque');
 }
 
 // ---------------------------------------------------------------------------

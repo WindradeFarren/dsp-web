@@ -1240,7 +1240,7 @@ function renderHome() {
           <div class="tile-name">Espacio ${i + 1}</div><div class="tile-sub">Guardar aquí</div></button>`;
   }).join('');
   const act = activeSlot();
-  parts.push(`<div class="section-title"><span>Mis ajustes${helpBtn('slots')}</span><span>${act != null ? `<button class="linkbtn" id="btn-slot-quick">Guardar en "${esc(lsGet(`slot${act}`, null).name)}"</button>` : ''}<button class="linkbtn" data-go="set">Ver todo</button></span></div><div class="shelf">${tiles}</div>`);
+  parts.push(`<div class="section-title"><span>Mis ajustes${helpBtn('slots')}</span><span><button class="linkbtn" data-go="set">Ver todo</button></span></div><div class="shelf">${tiles}</div>${act != null ? `<button class="quick-save" id="btn-slot-quick"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3h11l3 3v15H5z"/><path d="M8 3v6h8V3M8 21v-7h8v7"/></svg><span>Guardar cambios en "${esc(lsGet(`slot${act}`, null).name)}"</span></button>` : ''}`);
   el.innerHTML = parts.join('');
   $('btn-mute').addEventListener('click', () => setMaster({ mute: !S.state.master.mute }));
   $('btn-solo-end')?.addEventListener('click', () => toggleSolo(SOLO.ch).catch((e) => log('ERR', e.message)));
@@ -1289,6 +1289,7 @@ function renderControl() {
   }).join('');
   el.innerHTML = `<p class="note" style="margin:0 2px 12px">El volumen maestro sube o baja todo; la ganancia de cada salida equilibra unos parlantes con otros. Al elegir el tipo de parlante se proponen sus filtros. Baja el volumen antes de cambiar filtros.</p>
     ${linkCardHtml()}
+    ${soloCardHtml()}
     ${toneHtml()}
     ${subCardHtml()}
     <section class="card"><div class="kv wide"><span>Alineación temporal y balance</span><button data-go="car">Abrir mapa</button></div>
@@ -1303,6 +1304,8 @@ function renderControl() {
   }));
   bindTone(el);
   bindSubCard(el);
+  el.querySelectorAll('[data-solo-grp]').forEach((b) => b.addEventListener('click', () => toggleSolo(+b.dataset.soloGrp).catch((e) => log('ERR', e.message))));
+  $('solo-all')?.addEventListener('click', () => { if (SOLO.ch != null) toggleSolo(SOLO.ch).catch((e) => log('ERR', e.message)); });
   el.querySelectorAll('[data-solo]').forEach((b) => b.addEventListener('click', () => toggleSolo(+b.dataset.solo).catch((er) => log('ERR', er.message))));
   el.querySelectorAll('.spk-type').forEach((x) => x.addEventListener('change', (e) => setSpeakerType(+e.target.dataset.ch, e.target.value)));
   el.querySelectorAll('.ch-mute').forEach((x) => x.addEventListener('change', (e) => setGain(+e.target.dataset.ch, { mute: e.target.checked })));
@@ -1456,13 +1459,65 @@ const autoDur = (s) => (window.__AUTOEQ_FAST ? Math.min(s, 0.6) : s); // las pru
 const autoFcs = () => S.state.eq[eqChannels()[0]].map((b) => b.fc);
 function setAutoStatus(t) { AUTO.status = t; const el = $('auto-status'); if (el) el.textContent = t; }
 
+// Elección del micrófono: el del teléfono (recomendado) en vez del del auto (CarPlay/Bluetooth).
+const MIC = { list: [] };
+const PHONE_MIC = /iphone|ipad|built.?in|integrad|interno|phone|teléfono|default|predeterminado/i;
+const CAR_MIC = /carplay|bluetooth|hands.?free|manos libres|car|auto|hfp/i;
+const micPref = () => { try { return localStorage.getItem('dsp-web:micId') || 'phone'; } catch { return 'phone'; } };
+async function listMics() {
+  try { MIC.list = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput'); } catch { MIC.list = []; }
+  return MIC.list;
+}
+// Busca los micrófonos (pide permiso una vez para poder ver sus nombres).
+async function scanMics() {
+  if (!navigator.mediaDevices?.getUserMedia) { alert('Este navegador no permite usar el micrófono.'); return; }
+  try {
+    const st = await navigator.mediaDevices.getUserMedia({ audio: true });
+    st.getTracks().forEach((t) => t.stop());
+  } catch (e) { alert(`Sin acceso al micrófono: ${errText(e)}`); return; }
+  await listMics();
+  log('INFO', `Micrófonos: ${MIC.list.map((d) => d.label || '(sin nombre)').join(' · ') || 'ninguno'}`);
+  renderAutoEq();
+}
+const micName = (d, i) => d.label || `Micrófono ${i + 1}`;
+function micChoice() {
+  const pref = micPref();
+  if (pref === 'auto') return null;
+  if (pref !== 'phone') return MIC.list.find((d) => d.deviceId === pref) ? pref : null;
+  // "El del teléfono": el que tenga nombre de micrófono interno y no de auto.
+  const d = MIC.list.find((x) => PHONE_MIC.test(x.label) && !CAR_MIC.test(x.label)) || MIC.list.find((x) => x.label && !CAR_MIC.test(x.label));
+  return d?.deviceId || null;
+}
+function micSelectHtml(dis) {
+  const pref = micPref();
+  const opts = [['phone', 'Micrófono del teléfono (recomendado)'], ['auto', 'El que elija el teléfono'], ...MIC.list.map((d, i) => [d.deviceId, micName(d, i)])]
+    .map(([v, t]) => `<option value="${esc(v)}"${v === pref ? ' selected' : ''}>${esc(t)}</option>`).join('');
+  return `<div class="row" style="margin-top:4px"><select id="auto-mic" aria-label="Micrófono"${dis}>${opts}</select><button id="auto-mic-scan"${dis}>${MIC.list.length ? 'Actualizar' : 'Ver micrófonos'}</button></div>`;
+}
+
 async function openMic() {
   if (!navigator.mediaDevices?.getUserMedia) throw new Error('Este navegador no permite usar el micrófono.');
   const ctx = new (window.AudioContext || window.webkitAudioContext)();
   ctx.resume().catch(() => {});
   let stream;
+  const base = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+    if (!MIC.list.some((d) => d.label)) await listMics();
+    let id = micChoice();
+    if (id == null && micPref() === 'phone' && !MIC.list.some((d) => d.label)) {
+      // Aún sin nombres: se abre una vez para obtener permiso y luego se elige el del teléfono.
+      const st = await navigator.mediaDevices.getUserMedia({ audio: base });
+      st.getTracks().forEach((t) => t.stop());
+      await listMics();
+      id = micChoice();
+    }
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: id ? { ...base, deviceId: { exact: id } } : base });
+    } catch (e) {
+      if (!id) throw e;
+      log('WARN', `No se pudo abrir el micrófono elegido (${errText(e)}); se usa el predeterminado.`);
+      stream = await navigator.mediaDevices.getUserMedia({ audio: base });
+    }
   } catch (e) { ctx.close().catch(() => {}); throw new Error(`Sin acceso al micrófono: ${errText(e)}`); }
   if (ctx.state !== 'running') await ctx.resume().catch(() => {});
   const an = ctx.createAnalyser();
@@ -1624,9 +1679,10 @@ function renderAutoEq() {
       ${phone ? '' : `<button id="auto-noise"${dis}>Medir silencio</button>`}
       <button id="auto-measure" class="primary"${dis}>${n ? 'Medir otra posición' : 'Medir'}</button>
     </div>
+    ${micSelectHtml(dis)}
     <div class="meter" style="margin-top:12px"><div id="auto-meter"></div></div>
     <p class="note" id="auto-status">${esc(AUTO.status)}</p>
-    ${AUTO.mic ? `<p class="note">Micrófono: ${esc(AUTO.mic)}${AUTO.lowRate ? ' — parece el micrófono del auto (Bluetooth), que es de baja calidad. Desconecta el Bluetooth o usa la opción "Desde el estéreo".' : ''}</p>` : ''}
+    ${AUTO.mic ? `<p class="note">Micrófono: ${esc(AUTO.mic)}${AUTO.lowRate ? ' — parece el micrófono del auto (CarPlay/Bluetooth), que es de baja calidad. Elige "Micrófono del teléfono" arriba; si el teléfono no lo permite, usa la opción "Desde el estéreo".' : ''}</p>` : ''}
     ${p ? `
     <svg id="auto-svg" class="auto-svg" viewBox="0 0 640 300" role="img" aria-label="Respuesta medida y corrección"></svg>
     <p class="note auto-legend"><span class="lg-meas">━ Medido</span> <span class="lg-target">┅ Objetivo</span> <span class="lg-result">━ Con la corrección</span></p>
@@ -1642,6 +1698,8 @@ function renderAutoEq() {
   }));
   $('auto-target').addEventListener('change', (e) => { AUTO.target = e.target.value; lsSet('autoTarget', AUTO.target); computeProposal(); renderAutoEq(); });
   $('auto-noise')?.addEventListener('click', () => autoMeasure('noise'));
+  $('auto-mic').addEventListener('change', (e) => { try { localStorage.setItem('dsp-web:micId', e.target.value); } catch { /* nada */ } });
+  $('auto-mic-scan').addEventListener('click', () => scanMics().catch((er) => log('ERR', er.message)));
   $('auto-measure').addEventListener('click', () => autoMeasure(phone ? 'full' : 'listen'));
   $('auto-apply')?.addEventListener('click', autoApply);
   $('auto-reset')?.addEventListener('click', () => { AUTO.meas = []; AUTO.proposal = null; AUTO.status = ''; renderAutoEq(); });
@@ -1707,6 +1765,25 @@ function snapshotNow(name) {
 }
 // Espacio en uso: el último que se cargó o guardó. Guardar en él sobrescribe sin preguntar.
 const activeSlot = () => { const v = lsGet('activeSlot', null); return Number.isInteger(v) && lsGet(`slot${v}`, null) ? v : null; };
+// Aviso flotante breve (✓ guardado, ✗ error…) para confirmar acciones que no cambian lo que se ve.
+function toast(kind, text, ms = 2400) {
+  let t = $('toast');
+  if (!t) { t = document.createElement('div'); t.id = 'toast'; t.setAttribute('role', 'status'); t.setAttribute('aria-live', 'polite'); document.body.append(t); }
+  t.className = `toast ${kind}`;
+  t.innerHTML = `<span class="toast-ico">${kind === 'ok' ? '✓' : kind === 'err' ? '✕' : '…'}</span><span>${esc(text)}</span>`;
+  void t.offsetWidth; // reinicia la animación
+  t.classList.add('show');
+  clearTimeout(toast.timer);
+  if (kind !== 'busy') toast.timer = setTimeout(() => t.classList.remove('show'), ms);
+  navigator.vibrate?.(kind === 'err' ? [30, 60, 30] : 15);
+}
+// Marca un botón como "trabajando" mientras dura la acción (por si la pantalla no se redibuja).
+async function busyButton(btn, text, fn) {
+  const old = btn?.innerHTML;
+  if (btn) { btn.disabled = true; btn.classList.add('working'); btn.innerHTML = `<span class="spin"></span>${esc(text)}`; }
+  try { return await fn(); } finally { if (btn?.isConnected) { btn.disabled = false; btn.classList.remove('working'); btn.innerHTML = old; } }
+}
+
 function saveSlot(i) {
   const cur = lsGet(`slot${i}`, null);
   let name = cur?.name;
@@ -1717,8 +1794,8 @@ function saveSlot(i) {
     name = name.trim() || `Mi ajuste ${i + 1}`;
   }
   const snap = snapshotNow(name);
-  if (lsSet(`slot${i}`, snap)) { lsSet('activeSlot', i); log('OK', `Guardado "${snap.name}" en el espacio ${i + 1}.`); }
-  else log('ERR', 'El navegador no permitió guardar (¿modo privado?). Usa "Exportar".');
+  if (lsSet(`slot${i}`, snap)) { lsSet('activeSlot', i); log('OK', `Guardado "${snap.name}" en el espacio ${i + 1}.`); toast('ok', `Guardado en "${snap.name}"`); }
+  else { log('ERR', 'El navegador no permitió guardar (¿modo privado?). Usa "Exportar".'); toast('err', 'No se pudo guardar en este navegador'); }
   renderPresets(); renderHome();
 }
 async function applySnapshot(p, slot = null) {
@@ -1744,6 +1821,7 @@ async function applySnapshot(p, slot = null) {
   }
   log(fails ? 'WARN' : 'OK', `"${p.name}" aplicado${fails ? ` con ${fails} errores` : ''}. Releyendo para comprobar…`);
   await readAll();
+  toast(fails ? 'err' : 'ok', fails ? `"${p.name}" cargado con ${fails} errores` : `"${p.name}" cargado`);
 }
 function exportSnapshot(snap) {
   const text = JSON.stringify(snap);
@@ -1833,7 +1911,7 @@ function undoSnap() {
   };
 }
 function undoNote(frame, label) {
-  if (UNDO.restoring || AB.busy) return;
+  if (UNDO.restoring || AB.busy || SOLO.busy) return; // las pruebas de "solo" se deshacen con su propio botón
   const c = frame[4] | (frame[5] << 8);
   if (!UNDO_CMDS.has(c)) return;
   if (!UNDO.open) UNDO.open = { label };
@@ -1880,6 +1958,7 @@ async function undoLast() {
     renderAll(); renderUI(); renderEq(); renderUndo();
   }
   log(fails ? 'WARN' : 'OK', `Deshecho: ${e.label}${fails ? ` (${fails} errores)` : ''}.`);
+  toast(fails ? 'err' : 'ok', `Deshecho: ${undoText(e.label)}`, 1600);
 }
 async function undoRestore({ dev: d, loc: l }) {
   const st = S.state, a = S.proId;
@@ -1995,7 +2074,9 @@ async function savePreset() {
   const p = S.state.presets?.find((x) => x.index === pi.current);
   const name = (p?.name || String(pi.current + 1)).trim();
   if (!confirm(`Se guardará la configuración actual en el preset ${pi.current + 1} ("${name}"), sobrescribiéndolo. ¿Continuar?`)) return;
-  await sendSet(cmd.presetSave(S.proId, pi.current, name), `Guardar preset ${pi.current + 1}`);
+  toast('busy', 'Guardando…');
+  const ok = await sendSet(cmd.presetSave(S.proId, pi.current, name), `Guardar preset ${pi.current + 1}`);
+  toast(ok ? 'ok' : 'err', ok ? `Guardado en la memoria ${pi.current + 1} del DSP` : 'No se pudo guardar');
 }
 
 // ---------------------------------------------------------------------------
@@ -2093,6 +2174,7 @@ async function applySafeSub() {
   const b = st.booster?.[BOOST_SUB];
   if (b && b.db > p.boosterMax) await setBooster(BOOST_SUB, p.boosterMax);
   log(fails ? 'WARN' : 'OK', `Parámetros seguros de "${p.name}" aplicados${fails ? ` con ${fails} errores` : ''}.`);
+  toast(fails ? 'err' : 'ok', fails ? `Sub: ${fails} errores al aplicar` : `Parámetros seguros de "${p.name}" aplicados`);
   renderAll(); renderUI(); renderEq();
 }
 
@@ -2557,6 +2639,7 @@ async function applyDelays(map, what) {
   let fails = 0;
   for (const [ch, ms] of Object.entries(map)) if (S.state.delays[ch].ms !== ms || S.state.delays[ch].bypass) { if (!(await setDelay(+ch, ms, false))) fails++; }
   log(fails ? 'WARN' : 'OK', `Retardos aplicados${fails ? ` con ${fails} errores` : ''}.`);
+  toast(fails ? 'err' : 'ok', fails ? `Retardos: ${fails} errores` : 'Retardos aplicados');
   SCENE.result = null;
   renderAll(); renderControl(); renderScene();
 }
@@ -2644,9 +2727,37 @@ function bindTone(el) {
 
 // Solo: silencia temporalmente las demás salidas (y lo recuerda por si se cierra la web).
 const SOLO = { ch: null, muted: [], busy: false };
+// Tarjeta "Probar parlantes": un botón por salida o por pareja enlazada. Al tocarlo suena solo ese
+// grupo (las demás se silencian); al tocarlo otra vez, o en "Todas", vuelven todas.
+function soloGroups() {
+  const seen = new Set(), out = [];
+  for (const ch of (S.state.gains || []).map((_, c) => c).filter(inUse)) {
+    if (seen.has(ch)) continue;
+    const g = withPartner(ch).sort((a, b) => a - b);
+    g.forEach((c) => seen.add(c));
+    out.push(g);
+  }
+  return out;
+}
+function soloCardHtml() {
+  const groups = soloGroups();
+  if (!groups.length) return '';
+  const active = SOLO.ch != null ? withPartner(SOLO.ch) : [];
+  const btn = (g) => {
+    const on = g.some((c) => active.includes(c)), t = typeOf(g[0]);
+    return `<button class="solo-pick${on ? ' on' : ''}" data-solo-grp="${g[0]}" aria-pressed="${on}"${SOLO.busy ? ' disabled' : ''}><span class="dot" style="background:var(--c-${t})"></span>${g.map((c) => c + 1).join('+')} <small>${esc(SPEAKER_TYPES[t].short)}</small></button>`;
+  };
+  return `<section class="card" id="solo-card">
+    <div class="kv wide"><span>Probar parlantes${helpBtn('solo')}</span><button id="solo-all"${SOLO.ch == null || SOLO.busy ? ' disabled' : ''}>Todas</button></div>
+    <div class="solo-picks">${groups.map(btn).join('')}</div>
+    <p class="note" style="margin-bottom:0">${SOLO.busy ? 'Cambiando…' : SOLO.ch != null ? `Suena solo ${active.length > 1 ? 'la pareja' : 'la salida'} ${active.map((c) => c + 1).join(' y ')}. Toca otra para cambiar o "Todas" para volver.` : 'Toca una salida (o pareja enlazada) para escucharla sola; las demás se silencian.'}</p>
+  </section>`;
+}
+
 async function toggleSolo(ch) {
   if (SOLO.busy) return;
   SOLO.busy = true;
+  renderControl();
   try {
     const prev = SOLO.ch;
     if (prev != null) await endSolo();
@@ -2680,10 +2791,12 @@ const presetName = (i) => (S.state.presets?.find((p) => p.index === i)?.name || 
 const presetUsed = (i) => { const pi = S.state.presetInfo; return !pi || !!(pi.validMask & (1 << i)) || !!presetName(i); };
 async function dspPresetLoad(i) {
   if (!confirm(`Se cargará la memoria ${i + 1}${presetName(i) ? ` ("${presetName(i)}")` : ''} del DSP. Todo lo que suena ahora cambia a lo guardado allí (lo no guardado se pierde). Baja el volumen antes. ¿Continuar?`)) return;
+  toast('busy', `Cargando la memoria ${i + 1}…`);
   if (await sendSet(cmd.presetLoad(S.proId, i), `Cargar memoria ${i + 1}`)) {
     log('INFO', 'Releyendo la configuración de la memoria cargada…');
     await readAll();
-  }
+    toast('ok', `Memoria ${i + 1} cargada`);
+  } else toast('err', `No se pudo cargar la memoria ${i + 1}`);
 }
 async function dspPresetSave(i) {
   const cur = presetName(i);
@@ -2691,7 +2804,9 @@ async function dspPresetSave(i) {
   if (name == null) return;
   name = name.trim().slice(0, 20) || `Ajuste ${i + 1}`;
   if (presetUsed(i) && i !== S.state.presetInfo?.current && !confirm(`La memoria ${i + 1}${cur ? ` ("${cur}")` : ''} se sobrescribirá con la configuración actual. ¿Continuar?`)) return;
-  if (await sendSet(cmd.presetSave(S.proId, i, name), `Guardar memoria ${i + 1} "${name}"`)) await rereadPresets();
+  toast('busy', `Guardando en la memoria ${i + 1}…`);
+  if (await sendSet(cmd.presetSave(S.proId, i, name), `Guardar memoria ${i + 1} "${name}"`)) { await rereadPresets(); toast('ok', `Guardado en la memoria ${i + 1} del DSP ("${name}")`); }
+  else toast('err', `No se pudo guardar en la memoria ${i + 1}`);
 }
 async function dspPresetStartup(i) {
   if (!confirm(`¿Usar la memoria ${i + 1}${presetName(i) ? ` ("${presetName(i)}")` : ''} al encender el DSP?`)) return;
@@ -2699,7 +2814,8 @@ async function dspPresetStartup(i) {
     await rereadPresets();
     const ok = S.state.presetInfo?.startUp === i;
     log(ok ? 'OK' : 'WARN', ok ? `Verificado: el DSP arrancará con la memoria ${i + 1}.` : 'El DSP aceptó el comando pero la memoria de arranque no cambió. Avísame para revisarlo.');
-  }
+    toast(ok ? 'ok' : 'err', ok ? `Al encender se usará la memoria ${i + 1}` : 'La memoria de arranque no cambió');
+  } else toast('err', 'No se pudo cambiar la memoria de arranque');
 }
 
 // ---------------------------------------------------------------------------

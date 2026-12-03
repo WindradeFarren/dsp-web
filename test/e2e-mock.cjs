@@ -253,6 +253,9 @@ const mock = () => {
   await page.waitForFunction(() => document.querySelector('#log').textContent.includes('Ganancia salida 5: -10 dB: aplicado'), null, { timeout: 15000 });
   await page.click('[data-save="0"]');
   await page.waitForFunction(() => (document.querySelector('#log').textContent.match(/Guardado "Prueba"/g) || []).length >= 2, null, { timeout: 5000 });
+  const toastTxt = await page.$eval('#toast.show', (el) => el.textContent).catch(() => '');
+  console.log('Aviso al guardar:', toastTxt);
+  if (!toastTxt.includes('Guardado en "Prueba"')) errors.push('Guardar no mostró el aviso visual');
   if (asked !== 1) errors.push(`Guardar en el espacio en uso no debería pedir nombre (preguntas: ${asked})`);
   await typeNum('gain:4', '-4.5');
   await page.waitForFunction(() => document.querySelector('#log').textContent.includes('Ganancia salida 5: -4.5 dB: aplicado'), null, { timeout: 15000 });
@@ -478,6 +481,15 @@ const mock = () => {
   await page.click('[data-solo="8"]');
   await waitM(() => window.__mock.gains.slice(0, 8).every((g) => g[2] === 0), null, 30000);
   console.log('Solo salida 9+10 y restaurar: OK');
+  // Tarjeta "Probar parlantes": un toque deja sonando solo esa pareja; "Todas" restaura
+  await page.click('[data-solo-grp="0"]');
+  await waitM(() => window.__mock.gains.every((g, c) => (c <= 1 ? g[2] === 0 : g[2] === 1 || c === 3 || c === 9)), null, 30000);
+  await page.waitForSelector('[data-solo-grp="0"].on');
+  await page.click('[data-solo-grp="4"]');
+  await waitM(() => window.__mock.gains[4][2] === 0 && window.__mock.gains[5][2] === 0 && window.__mock.gains[0][2] === 1, null, 30000);
+  await page.click('#solo-all');
+  await waitM(() => window.__mock.gains.slice(0, 8).every((g, c) => g[2] === 0 || c === 3), null, 30000);
+  console.log('Probar parlantes: 1+2, luego 5+6, luego Todas: OK');
   // Tonos de prueba
   await page.click('#tones > summary');
   await page.selectOption('#tone-kind', 'bass');
@@ -524,6 +536,17 @@ const mock = () => {
   await page.$eval('#opt-link', (el) => el.closest('.card').scrollIntoView({ block: 'start' }));
   await page.waitForTimeout(300);
   await page.screenshot({ path: path.resolve(__dirname, '../dist/iphone-sub.png') });
+  await page.$eval('#solo-card', (el) => el.scrollIntoView({ block: 'start' }));
+  await page.click('[data-solo-grp="4"]');
+  await page.waitForSelector('[data-solo-grp="4"].on', { timeout: 30000 });
+  await page.screenshot({ path: path.resolve(__dirname, '../dist/iphone-solo.png') });
+  await page.click('#solo-all');
+  await page.waitForFunction(() => !document.querySelector('.solo-pick.on'), null, { timeout: 30000 });
+  await tab('home');
+  await page.$eval('#btn-slot-quick', (el) => el.scrollIntoView({ block: 'center' }));
+  await page.click('#btn-slot-quick');
+  await page.waitForTimeout(350);
+  await page.screenshot({ path: path.resolve(__dirname, '../dist/iphone-guardar.png') });
   await tab('home');
   await page.click('[data-help="sub"]');
   await page.waitForTimeout(500);
