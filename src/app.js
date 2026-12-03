@@ -12,7 +12,8 @@ import {
 } from './eqlogic.js';
 import { parseEqText, toGraphicEq, interpLog } from './eqimport.js';
 import { pinkNoise, bandLevels, proposeCorrection, averageDb, TARGETS, MEAS_RANGE, CORR_MIN, CORR_MAX } from './autoeq.js';
-import { DELAY_MAX, msToCm, delaysFromDistances, pairOutputs } from './tuning.js';
+import { msToCm, cmToMs, delaysFromDistances, pairOutputs } from './tuning.js';
+import { CARS, CAR_KEYS, headPos, speakerPos, distanceCm, fadeArea, fadeDb, fadeText } from './scene.js';
 import { HELP } from './help.js';
 
 const $ = (id) => document.getElementById(id);
@@ -275,6 +276,7 @@ async function readAll() {
   prog.hidden = true;
   log(fail ? 'WARN' : 'OK', `Lectura completa: ${ok} respuestas, ${fail} sin respuesta.`);
   initEqLayers();
+  initScene();
   initGainLayer();
   LINK.on = !!lsGet('link', false);
   initAb();
@@ -602,6 +604,9 @@ function renderEq() {
 // la común se guarda en el navegador y la propia se deduce al leer.
 const GAIN = { offset: 0, own: {}, running: false, mode: 'add', level: null };
 const inUse = (ch) => typeOf(ch) !== 'none';
+// Lo que se suma a la ganancia propia: el ajuste común y el balance/fader del mapa del auto.
+const balanceOf = (ch) => (inUse(ch) ? fadeDb(SCENE.fade, S.state.outModes?.[ch], typeOf(ch)) : 0);
+const layerOf = (ch) => (inUse(ch) ? GAIN.offset + balanceOf(ch) : 0);
 function initGainLayer() {
   const o = lsGet('gainOffset', 0);
   GAIN.offset = Number.isFinite(o) ? o : 0;
@@ -647,7 +652,7 @@ function commonGainHtml() {
     </section>`;
 }
 function deriveOwnGain() {
-  (S.state.gains || []).forEach((g, ch) => { GAIN.own[ch] = Math.round((g.gainDb - (inUse(ch) ? GAIN.offset : 0)) * 10) / 10; });
+  (S.state.gains || []).forEach((g, ch) => { GAIN.own[ch] = Math.round((g.gainDb - layerOf(ch)) * 10) / 10; });
 }
 // Con el enlace izquierda/derecha activo, la ganancia y el silencio se copian a la pareja.
 async function setGain(ch, change, linked = true, render = true) {
@@ -658,7 +663,7 @@ async function setGain(ch, change, linked = true, render = true) {
     const what = change.mute !== undefined ? (g.mute ? 'silenciar' : 'quitar silencio') : change.phase180 !== undefined ? (g.phase180 ? 'fase invertida' : 'fase normal') : fmtDb(g.gainDb);
     if (await sendSet(cmd.gainSet(S.proId, c, g), `Ganancia salida ${c + 1}: ${what}${c !== ch ? ' (enlazada)' : ''}`)) {
       S.state.gains[c] = g;
-      GAIN.own[c] = Math.round((g.gainDb - (inUse(c) ? GAIN.offset : 0)) * 10) / 10;
+      GAIN.own[c] = Math.round((g.gainDb - layerOf(c)) * 10) / 10;
     }
   }
   if (render) { renderAll(); renderUI(); }
@@ -678,10 +683,11 @@ async function applyGainOffset() {
       again = false;
       for (const [ch, g] of (S.state.gains || []).entries()) {
         if (!inUse(ch)) continue;
-        const t = finalChannelGain(GAIN.own[ch] ?? g.gainDb, GAIN.offset);
+        const t = finalChannelGain(GAIN.own[ch] ?? g.gainDb, layerOf(ch));
         if (t === g.gainDb) continue;
         const ng = { ...g, gainDb: t };
-        if (!(await sendSet(cmd.gainSet(S.proId, ch, ng), `Ganancia salida ${ch + 1}: ${fmtDb(t)}${GAIN.offset ? ` (común ${fmtDb(GAIN.offset)})` : ''}`))) return;
+        const parts = [GAIN.offset && `común ${fmtDb(GAIN.offset)}`, balanceOf(ch) && `balance ${fmtDb(balanceOf(ch))}`].filter(Boolean);
+        if (!(await sendSet(cmd.gainSet(S.proId, ch, ng), `Ganancia salida ${ch + 1}: ${fmtDb(t)}${parts.length ? ` (${parts.join(', ')})` : ''}`))) return;
         S.state.gains[ch] = ng;
         again = true;
       }
@@ -696,7 +702,7 @@ function setSpeakerType(ch, type) {
   const chs = withPartner(ch); // se calcula antes de cambiar el tipo
   for (const c of chs) {
     EQ.types[c] = type;
-    if (S.state.gains?.[c]) GAIN.own[c] = Math.round((S.state.gains[c].gainDb - (inUse(c) ? GAIN.offset : 0)) * 10) / 10;
+    if (S.state.gains?.[c]) GAIN.own[c] = Math.round((S.state.gains[c].gainDb - layerOf(c)) * 10) / 10;
   }
   lsSet('types', EQ.types);
   // La capa propia del EQ no cambia; cambia a qué bandas se aplica el general.
@@ -763,10 +769,18 @@ function rawSpec(key) {
   return null;
 }
 const timers = {}, pendingSend = {}, latest = {};
+// Valor que se está enviando ahora por cada clave (para no mandar dos veces el mismo).
+const inflight = {};
+function runSend(key, fn) {
+  const v = latest[key];
+  inflight[key] = v;
+  const done = () => { if (inflight[key] === v) delete inflight[key]; };
+  try { Promise.resolve(fn()).finally(done); } catch (e) { done(); throw e; }
+}
 function schedule(key, fn, ms = 350) {
   clearTimeout(timers[key]);
   pendingSend[key] = fn;
-  timers[key] = setTimeout(() => { delete pendingSend[key]; fn(); }, ms);
+  timers[key] = setTimeout(() => { delete pendingSend[key]; runSend(key, fn); }, ms);
 }
 // Envía ya lo que estuviera esperando para esa clave.
 function flush(key) {
@@ -774,7 +788,7 @@ function flush(key) {
   if (!fn) return;
   clearTimeout(timers[key]);
   delete pendingSend[key];
-  fn();
+  runSend(key, fn);
 }
 const round01 = (v) => Math.round(v * 10) / 10;
 const roundTo = (v, dec) => { const m = 10 ** dec; return Math.round(v * m) / m; };
@@ -799,6 +813,12 @@ function changeValue(key, v, step) {
   step ||= spec.step;
   v = roundTo(clamp(Math.round(v / step) * step, spec.min, spec.max), spec.dec);
   if (v === latest[key] && pendingSend[key]) return;
+  // Ya es el valor del equipo (o el que se está enviando): solo se muestra.
+  if (!pendingSend[key] && (key in inflight ? v === inflight[key] : v === roundTo(spec.get(), spec.dec))) {
+    latest[key] = v; previewValue(key, v, spec);
+    if (FINE.key === key) { FINE.value = v; $('fine-value').textContent = spec.fmt(v); }
+    return;
+  }
   latest[key] = v;
   previewValue(key, v, spec);
   if (FINE.key === key) { FINE.value = v; $('fine-value').textContent = spec.fmt(v); }
@@ -1003,8 +1023,9 @@ function bindControls() {
 // ---------------------------------------------------------------------------
 // Pestañas
 // ---------------------------------------------------------------------------
+const TABS = ['home', 'eq', 'car', 'out', 'set'];
 function showTab(name) {
-  for (const t of ['home', 'eq', 'out', 'set']) $(`tab-${t}`).hidden = t !== name;
+  for (const t of TABS) $(`tab-${t}`).hidden = t !== name;
   document.querySelectorAll('.tabbar button').forEach((b) => b.classList.toggle('on', b.dataset.tab === name));
   window.scrollTo(0, 0);
   try { localStorage.setItem('dsp-web:tab', name); } catch { /* sin almacenamiento */ }
@@ -1116,12 +1137,13 @@ function renderHome() {
   const tiles = Array.from({ length: SLOTS }, (_, i) => {
     const p = lsGet(`slot${i}`, null);
     return p
-      ? `<button class="tile" data-tile-load="${i}"><div class="tile-art" style="background:${TILE_BG[i % TILE_BG.length]}">${ICON.wave}</div>
-          <div class="tile-name">${esc(p.name)}</div><div class="tile-sub">${esc(new Date(p.date).toLocaleDateString('es'))}</div></button>`
+      ? `<button class="tile${activeSlot() === i ? ' on' : ''}" data-tile-load="${i}"><div class="tile-art" style="background:${TILE_BG[i % TILE_BG.length]}">${ICON.wave}</div>
+          <div class="tile-name">${esc(p.name)}</div><div class="tile-sub">${activeSlot() === i ? 'En uso' : esc(new Date(p.date).toLocaleDateString('es'))}</div></button>`
       : `<button class="tile empty" data-tile-save="${i}"><div class="tile-art"><span style="font-size:40px;color:var(--muted)">+</span></div>
           <div class="tile-name">Espacio ${i + 1}</div><div class="tile-sub">Guardar aquí</div></button>`;
   }).join('');
-  parts.push(`<div class="section-title"><span>Mis ajustes${helpBtn('slots')}</span><button class="linkbtn" data-go="set">Ver todo</button></div><div class="shelf">${tiles}</div>`);
+  const act = activeSlot();
+  parts.push(`<div class="section-title"><span>Mis ajustes${helpBtn('slots')}</span><span>${act != null ? `<button class="linkbtn" id="btn-slot-quick">Guardar en "${esc(lsGet(`slot${act}`, null).name)}"</button>` : ''}<button class="linkbtn" data-go="set">Ver todo</button></span></div><div class="shelf">${tiles}</div>`);
   el.innerHTML = parts.join('');
   $('btn-mute').addEventListener('click', () => setMaster({ mute: !S.state.master.mute }));
   $('btn-solo-end')?.addEventListener('click', () => toggleSolo(SOLO.ch).catch((e) => log('ERR', e.message)));
@@ -1129,8 +1151,9 @@ function renderHome() {
   $('btn-solo-forget')?.addEventListener('click', () => { lsSet('solo', null); renderHome(); });
   el.querySelectorAll('[data-gmode]').forEach((b) => b.addEventListener('click', () => setGainMode(b.dataset.gmode)));
   $('btn-protect')?.addEventListener('click', () => protectTweeters().catch((e) => log('ERR', e.message)));
-  el.querySelectorAll('[data-tile-load]').forEach((b) => b.addEventListener('click', () => applySnapshot(lsGet(`slot${b.dataset.tileLoad}`, null)).catch((e) => log('ERR', e.message))));
+  el.querySelectorAll('[data-tile-load]').forEach((b) => b.addEventListener('click', () => applySnapshot(lsGet(`slot${b.dataset.tileLoad}`, null), +b.dataset.tileLoad).catch((e) => log('ERR', e.message))));
   el.querySelectorAll('[data-tile-save]').forEach((b) => b.addEventListener('click', () => saveSlot(+b.dataset.tileSave)));
+  $('btn-slot-quick')?.addEventListener('click', () => { const a = activeSlot(); if (a != null) saveSlot(a); });
 }
 
 function renderControl() {
@@ -1155,12 +1178,13 @@ function renderControl() {
     const head = `<div class="out-head"><div class="badge" style="background:var(--c-${t})">${ICON.spk}</div>
       <div style="min-width:0"><b>Salida ${i + 1}</b><span class="muted">${esc(t === 'none' ? 'Sin usar' : where || SPEAKER_TYPES[t].name)}${pr != null ? ` · 🔗 ${pr + 1}` : ''}</span></div>${typeSel}</div>`;
     if (t === 'none') return `<div class="out-card">${head}</div>`;
-    const ownNote = g && GAIN.offset ? `<p class="note">Propia ${fmtDb(GAIN.own[i] ?? g.gainDb)} + común ${fmtDb(GAIN.offset)}</p>` : '';
+    const bal = balanceOf(i);
+    const ownNote = g && (GAIN.offset || bal) ? `<p class="note">Propia ${fmtDb(GAIN.own[i] ?? g.gainDb)}${GAIN.offset ? ` + común ${fmtDb(GAIN.offset)}` : ''}${bal ? ` + balance ${fmtDb(bal)}` : ''}</p>` : '';
     const gain = g ? `${ctlHtml(`gain:${i}`, 'Ganancia', g.gainDb, 'gain')}${ownNote}
       <div class="toggles"><label><input type="checkbox" class="ch-mute" data-ch="${i}"${g.mute ? ' checked' : ''}> Silenciar</label>
       <label><input type="checkbox" class="ch-phase" data-ch="${i}"${g.phase180 ? ' checked' : ''}> Invertir fase</label>${helpBtn('phase')}
       <span style="flex:1"></span><button class="solo${solo ? ' primary' : ''}" data-solo="${i}" aria-pressed="${solo}">${solo ? 'Solo ✓' : 'Solo'}</button>${helpBtn('solo')}</div>` : '';
-    const dl = st.delays?.[i] ? ctlHtml(`delay:${i}`, 'Retardo', st.delays[i].ms, 'delay') : '';
+    const dl = st.delays?.[i] ? ctlHtml(`delay:${i}`, `Retardo <small class="muted" data-val="delay:${i}">${fmtMs(st.delays[i].ms)}</small>`, msToCm(st.delays[i].ms), 'delay') : '';
     const p = pendingSuggestion(i), sug = p?.sug;
     const sugg = sug ? `<div class="sugg">Sugerido: paso alto ${xoText(sug.hpf)} · paso bajo ${xoText(sug.lpf)}
       ${p.todo.length ? `<button data-sugg="${i}">Aplicar</button>` : '<span style="color:var(--ok)">✓ aplicado</span>'}</div>` : '';
@@ -1172,14 +1196,11 @@ function renderControl() {
     <section class="card"><div class="kv wide"><span>Enlazar izquierda y derecha${helpBtn('link')}</span><label class="switch"><input type="checkbox" id="opt-link"${LINK.on ? ' checked' : ''}${pairList.length ? '' : ' disabled'}> ${LINK.on ? 'Sí' : 'No'}</label></div>
       <p class="note" style="margin-bottom:0">${pairList.length ? `Parejas: salidas ${pairList.join(', ')}.` : 'No hay parejas izquierda/derecha del mismo tipo.'}</p></section>
     ${toneHtml()}
-    ${calcHtml()}
+    <section class="card"><div class="kv wide"><span>Alineación temporal y balance</span><button data-go="car">Abrir mapa</button></div>
+      <p class="note" style="margin-bottom:0">En la pestaña Auto: retardos a partir de las distancias y balance/fader arrastrando un punto sobre el auto.</p></section>
     <div class="out-grid">${cards}</div>`;
   $('opt-link')?.addEventListener('change', (e) => setLink(e.target.checked));
   bindTone(el);
-  $('calc')?.addEventListener('toggle', (e) => { CALC.open = e.target.open; });
-  $('calc-go')?.addEventListener('click', () => calcAndApply().catch((er) => log('ERR', er.message)));
-  $('calc-zero')?.addEventListener('click', () => applyDelays(Object.fromEntries(st.delays.map((d, ch) => [ch, 0]).filter(([ch]) => inUse(ch))), 'Todos los retardos de las salidas en uso quedarán en 0:').catch((er) => log('ERR', er.message)));
-  el.querySelectorAll('[data-dist]').forEach((x) => x.addEventListener('change', readDistances));
   el.querySelectorAll('[data-solo]').forEach((b) => b.addEventListener('click', () => toggleSolo(+b.dataset.solo).catch((er) => log('ERR', er.message))));
   el.querySelectorAll('.spk-type').forEach((x) => x.addEventListener('change', (e) => setSpeakerType(+e.target.dataset.ch, e.target.value)));
   el.querySelectorAll('.ch-mute').forEach((x) => x.addEventListener('change', (e) => setGain(+e.target.dataset.ch, { mute: e.target.checked })));
@@ -1187,7 +1208,7 @@ function renderControl() {
   el.querySelectorAll('[data-sugg]').forEach((b) => b.addEventListener('click', () => applySuggested(+b.dataset.sugg, false).catch((e) => log('ERR', e.message))));
   el.querySelectorAll('.xo[data-xo] input, .xo[data-xo] select').forEach((x) => x.addEventListener('change', (e) => onXoverChange(e).catch((er) => log('ERR', er.message))));
 }
-function renderUI() { renderHome(); renderControl(); renderPresets(); renderInputs(); }
+function renderUI() { renderHome(); renderControl(); renderPresets(); renderInputs(); renderScene(); }
 
 // ---------------------------------------------------------------------------
 // Mis ecualizaciones: curvas del EQ general guardadas con nombre (sin límite)
@@ -1579,23 +1600,32 @@ function snapshotNow(name) {
     name, model: S.model?.name, proId: S.proId, outputs: S.outputs,
     types: Object.fromEntries(Array.from({ length: S.outputs }, (_, ch) => [ch, typeOf(ch)])),
     general: EQ.general, eq: S.state.eq, hpf: S.state.hpf, lpf: S.state.lpf, gains: S.state.gains,
+    delays: S.state.delays, fade: SCENE.fade,
   });
 }
+// Espacio en uso: el último que se cargó o guardó. Guardar en él sobrescribe sin preguntar.
+const activeSlot = () => { const v = lsGet('activeSlot', null); return Number.isInteger(v) && lsGet(`slot${v}`, null) ? v : null; };
 function saveSlot(i) {
   const cur = lsGet(`slot${i}`, null);
-  const name = prompt(`Nombre para el espacio ${i + 1}:`, cur?.name || `Mi ajuste ${i + 1}`);
-  if (name == null) return;
-  if (cur && !confirm(`El espacio ${i + 1} ya tiene "${cur.name}". ¿Sobrescribirlo?`)) return;
-  const snap = snapshotNow(name.trim() || `Mi ajuste ${i + 1}`);
-  if (lsSet(`slot${i}`, snap)) log('OK', `Guardado "${snap.name}" en el espacio ${i + 1}.`);
+  let name = cur?.name;
+  if (!(cur && activeSlot() === i)) {
+    if (cur && !confirm(`El espacio ${i + 1} tiene "${cur.name}". ¿Sobrescribirlo con lo que suena ahora?`)) return;
+    name = prompt(`Nombre para el espacio ${i + 1}:`, cur?.name || `Mi ajuste ${i + 1}`);
+    if (name == null) return;
+    name = name.trim() || `Mi ajuste ${i + 1}`;
+  }
+  const snap = snapshotNow(name);
+  if (lsSet(`slot${i}`, snap)) { lsSet('activeSlot', i); log('OK', `Guardado "${snap.name}" en el espacio ${i + 1}.`); }
   else log('ERR', 'El navegador no permitió guardar (¿modo privado?). Usa "Exportar".');
-  renderPresets();
+  renderPresets(); renderHome();
 }
-async function applySnapshot(p) {
+async function applySnapshot(p, slot = null) {
   const err = checkSnapshot(p, S.proId, S.outputs);
   if (err) { log('ERR', `No se puede cargar: ${err}`); alert(err); return; }
-  if (!confirm(`Se aplicará "${p.name}" al DSP: filtros, ganancias y ecualizador de todas las salidas (el volumen maestro no cambia). Baja el volumen antes. ¿Continuar?`)) return;
+  if (!confirm(`Se aplicará "${p.name}" al DSP: filtros, ganancias, retardos y ecualizador de todas las salidas (el volumen maestro no cambia). Baja el volumen antes. ¿Continuar?`)) return;
+  lsSet('activeSlot', slot);
   log('INFO', `Aplicando "${p.name}"…`);
+  if (p.fade && Number.isFinite(p.fade.x) && Number.isFinite(p.fade.y)) setFadeState(p.fade);
   if (p.types) { EQ.types = Object.fromEntries(Object.entries(p.types).map(([k, v]) => [+k, v])); lsSet('types', EQ.types); }
   if (Array.isArray(p.general) && p.general.length === S.bands) { EQ.general = p.general.slice(); lsSet('general', EQ.general); }
   let fails = 0;
@@ -1604,6 +1634,7 @@ async function applySnapshot(p) {
     if (c.hpf && !(await sendSet(cmd.hpfSet(S.proId, ch, c.hpf), `Paso alto salida ${ch + 1}`))) fails++;
     if (c.lpf && !(await sendSet(cmd.lpfSet(S.proId, ch, c.lpf), `Paso bajo salida ${ch + 1}`))) fails++;
     if (c.gain && !(await sendSet(cmd.gainSet(S.proId, ch, c.gain), `Ganancia salida ${ch + 1}`))) fails++;
+    if (c.delay && S.state.delays?.[ch] && !(await sendSet(cmd.delaySet(S.proId, ch, { ...S.state.delays[ch], ...c.delay }), `Retardo salida ${ch + 1}`))) fails++;
     if (c.eq?.length === S.state.eq?.[ch]?.length) {
       c.eq.forEach((b, i) => { S.state.eq[ch][i].q = b.q; S.state.eq[ch][i].fc = b.fc; });
       if (!(await sendEqChannel(ch, c.eq.map((b) => b.gainDb)))) fails++;
@@ -1635,13 +1666,14 @@ function renderPresets() {
   if (!S.wChar || !S.state.eq || !EQ.general) { el.innerHTML = ''; return; }
   const slots = Array.from({ length: SLOTS }, (_, i) => {
     const p = lsGet(`slot${i}`, null);
-    return `<div class="slot"><div><b>${i + 1}. ${p ? esc(p.name) : '<span class="muted">Vacío</span>'}</b>${p ? `<br><small class="muted">${esc(new Date(p.date).toLocaleString('es'))}</small>` : ''}</div>
-      <div class="row"><button data-save="${i}">Guardar</button>${p ? `<button data-load="${i}" class="primary">Cargar</button><button data-exp="${i}">Exportar</button>` : ''}</div></div>`;
+    const on = activeSlot() === i;
+    return `<div class="slot${on ? ' on' : ''}"><div><b>${i + 1}. ${p ? esc(p.name) : '<span class="muted">Vacío</span>'}</b>${on ? ' <span class="pill">En uso</span>' : ''}${p ? `<br><small class="muted">${esc(new Date(p.date).toLocaleString('es'))}</small>` : ''}</div>
+      <div class="row"><button data-save="${i}"${on ? ' class="primary"' : ''}>${on ? 'Guardar cambios' : 'Guardar'}</button>${p ? `<button data-load="${i}"${on ? '' : ' class="primary"'}>Cargar</button><button data-exp="${i}">Exportar</button>` : ''}</div></div>`;
   }).join('');
   el.innerHTML = `
   <section class="card">
     <h3>Mis ajustes${helpBtn('slots')}</h3>
-    <p class="note">Guarda la configuración completa (EQ, filtros y ganancias; no el volumen) en este navegador. Exporta para tener una copia o compartirla.</p>
+    <p class="note">Guarda la configuración completa (EQ, filtros, ganancias, retardos y balance; no el volumen) en este navegador. "Guardar cambios" actualiza el espacio en uso sin preguntar; en otro espacio se pide nombre. Exporta para tener una copia o compartirla.</p>
     ${slots}
     <div class="row" style="margin-top:10px">
       <button id="btn-exp-now">Exportar lo actual</button>
@@ -1652,7 +1684,7 @@ function renderPresets() {
     <button id="btn-paste-go" hidden>Aplicar texto pegado</button>
   </section>`;
   el.querySelectorAll('[data-save]').forEach((b) => b.addEventListener('click', () => saveSlot(+b.dataset.save)));
-  el.querySelectorAll('[data-load]').forEach((b) => b.addEventListener('click', () => applySnapshot(lsGet(`slot${b.dataset.load}`, null)).catch((e) => log('ERR', e.message))));
+  el.querySelectorAll('[data-load]').forEach((b) => b.addEventListener('click', () => applySnapshot(lsGet(`slot${b.dataset.load}`, null), +b.dataset.load).catch((e) => log('ERR', e.message))));
   el.querySelectorAll('[data-exp]').forEach((b) => b.addEventListener('click', () => exportSnapshot(lsGet(`slot${b.dataset.exp}`, null))));
   $('btn-exp-now').addEventListener('click', () => exportSnapshot(snapshotNow(`${S.model?.name || 'DSP'} ${new Date().toLocaleDateString('es')}`)));
   $('preset-file').addEventListener('change', async (e) => { const f = e.target.files[0]; if (f) importText(await f.text()); e.target.value = ''; });
@@ -1757,7 +1789,8 @@ function closeHelp() {
 // Controles extra: subwoofer, tono rápido, retardos, Q, mezclador, puerta de ruido, atenuación
 // ---------------------------------------------------------------------------
 const BOOST_NAMES = ['Graves', 'Medios', 'Agudos', 'Subwoofer'];
-const fmtMs = (v) => `${trimNum((+v).toFixed(2))} ms · ${msToCm(v)} cm`;
+const fmtMs = (v) => `${msToCm(v)} cm · ${trimNum((+v).toFixed(2))} ms`;
+const DELAY_CM_MAX = 200;
 const inputName = (i) => S.model?.inputNames?.[i] || `Entrada ${+i + 1}`;
 const subOutputs = () => (S.state.gains || []).map((_, ch) => ch).filter((ch) => typeOf(ch) === 'sub');
 const subLevel = () => Math.max(...subOutputs().map((ch) => S.state.gains[ch].gainDb));
@@ -1770,7 +1803,8 @@ function extraSpec(k, a, b) {
     case 'boost':
       return st.booster?.[a] ? { title: `Tono: ${BOOST_NAMES[a] || `banda ${+a + 1}`}`, min: -6, max: 6, dec: 0, step: 1, coarse: 1, fmt: fmtDb, get: () => st.booster[a].db, send: (v) => setBooster(+a, v) } : null;
     case 'delay':
-      return st.delays?.[a] ? { title: `Retardo salida ${+a + 1}`, min: 0, max: DELAY_MAX, unit: 'ms', dec: 2, step: 0.01, coarse: 0.05, signed: false, fmt: fmtMs, get: () => st.delays[a].ms, send: (v) => setDelay(+a, v) } : null;
+      // Se ajusta en centímetros de distancia (hasta 2 m); al DSP se envía en ms.
+      return st.delays?.[a] ? { title: `Retardo salida ${+a + 1}`, min: 0, max: Math.max(DELAY_CM_MAX, msToCm(st.delays[a].ms)), unit: 'cm', dec: 0, step: 1, coarse: 1, signed: false, fmt: (v) => fmtMs(cmToMs(v)), get: () => msToCm(st.delays[a].ms), send: (v) => setDelay(+a, cmToMs(v)) } : null;
     case 'eqq':
       return EQ.sel != null && selBand() ? { title: `Q de la banda ${fmtHz(selBand().fc)}`, min: 0.3, max: 15, unit: '', dec: 2, step: 0.05, coarse: 0.1, signed: false, fmt: (v) => `Q ${trimNum((+v).toFixed(2))}`, get: () => selBand().q, send: (v) => setEqParam({ q: v }) } : null;
     case 'mix':
@@ -1793,7 +1827,7 @@ async function setSubLevel(v) {
     const ng = { ...g, gainDb: t };
     if (await sendSet(cmd.gainSet(S.proId, ch, ng), `Subwoofer: salida ${ch + 1} ${fmtDb(t)}`)) {
       S.state.gains[ch] = ng;
-      GAIN.own[ch] = round01(t - GAIN.offset);
+      GAIN.own[ch] = round01(t - layerOf(ch));
     }
   }
   renderAll(); renderUI();
@@ -1967,28 +2001,186 @@ function renderAbButtons() {
 }
 
 // ---------------------------------------------------------------------------
-// Alineación temporal: calculadora de distancias
+// Pestaña Auto: tipo de vehículo, balance/fader en el mapa y alineación por distancias
 // ---------------------------------------------------------------------------
-const CALC = { open: false, result: null };
-function calcHtml() {
-  const st = S.state;
-  if (!st.delays) return '';
-  const dist = lsGet('dist', {}) || {};
-  const rows = st.delays.map((d, ch) => {
-    if (!inUse(ch)) return '';
-    const om = st.outModes?.[ch];
-    const where = om ? [SIDE[om.side]].filter((x) => x && x !== '—').join(' ') : '';
-    return `<div class="calc-row"><span>Salida ${ch + 1} <small class="muted">${esc(SPEAKER_TYPES[typeOf(ch)].short)} ${esc(where)}</small></span>
-      <span class="num-field"><input class="num dist" data-dist="${ch}" value="${dist[ch] ?? ''}" inputmode="decimal" enterkeyhint="next" autocomplete="off" placeholder="—" aria-label="Distancia de la salida ${ch + 1} en cm"><span class="unit">cm</span></span>
-      <span class="calc-res">${CALC.result?.[ch] != null ? `→ ${trimNum(CALC.result[ch].toFixed(2))} ms` : `${trimNum(d.ms.toFixed(2))} ms`}</span></div>`;
-  }).join('');
-  return `<details class="card calc" id="calc"${CALC.open ? ' open' : ''}>
-    <summary><b>Alineación temporal</b>${helpBtn('delaycalc')}</summary>
-    <p class="note">Distancia desde tu cabeza (sentado al volante) hasta cada parlante. La columna derecha muestra el retardo actual o el calculado.</p>
-    ${rows}
-    <div class="row" style="margin-top:10px"><button id="calc-go" class="primary">Calcular y aplicar</button><button id="calc-zero">Todo a 0</button></div>
-  </details>`;
+const SCENE = { car: 'sedan', seat: 'driver', wheel: 'left', fade: { x: 0, y: 0 }, mode: 'fade', drag: null, stale: false, result: null };
+function initScene() {
+  const c = lsGet('car', 'sedan');
+  SCENE.car = CARS[c] ? c : 'sedan';
+  SCENE.seat = lsGet('seat', 'driver') === 'passenger' ? 'passenger' : 'driver';
+  SCENE.wheel = lsGet('wheel', 'left') === 'right' ? 'right' : 'left';
+  const f = lsGet('fade', null);
+  SCENE.fade = f && Number.isFinite(f.x) && Number.isFinite(f.y) ? { x: f.x, y: f.y } : { x: 0, y: 0 };
 }
+function setFadeState(f) {
+  const r = (v) => (Math.abs(v) < 0.04 ? 0 : Math.round(clamp(v, -1, 1) * 100) / 100);
+  SCENE.fade = { x: r(f.x), y: r(f.y) };
+  lsSet('fade', SCENE.fade);
+}
+function setFade(f) {
+  setFadeState(f);
+  updateMapLive();
+  if (S.wChar && S.state.gains) applyGainOffset().catch((e) => log('ERR', e.message));
+}
+// Siluetas laterales para elegir el vehículo.
+const CAR_ICONS = {
+  sedan: 'M2 20V15q2-3 10-4l8-1 7-6h14l7 6 12 2q2 1 2 4v4z',
+  hatch: 'M4 20v-5q2-3 10-4l8-1 7-6h21l6 7 2 3v6z',
+  pickup: 'M2 20v-6q1-3 8-3l8-1 6-6h14l1 7h23v9z',
+  suv: 'M3 20v-6q1-3 8-4l6-1 5-6h33l5 7 1 4v6z',
+  van: 'M3 20v-8l7-7q2-2 6-2h44q2 0 2 3v14z',
+};
+const carIcon = (k) => `<svg viewBox="0 0 64 28" aria-hidden="true"><path d="${CAR_ICONS[k]}" fill="currentColor"/><circle cx="15" cy="21" r="4.5" fill="var(--panel)" stroke="currentColor" stroke-width="2"/><circle cx="50" cy="21" r="4.5" fill="var(--panel)" stroke="currentColor" stroke-width="2"/></svg>`;
+const SIDE_TXT = ['', 'Izq.', 'Der.', 'Centro'];
+// Parlantes en uso con su posición estimada y distancia a la cabeza.
+function sceneSpeakers() {
+  const head = headPos(SCENE.car, SCENE.seat, SCENE.wheel);
+  const placed = [];
+  return (S.state.gains || []).map((_, ch) => ch).filter(inUse).map((ch) => {
+    const om = S.state.outModes?.[ch], t = typeOf(ch), pos = { ...speakerPos(SCENE.car, om, t) };
+    // Dos salidas en el mismo sitio (p. ej. biamplificado): la segunda se corre hacia el centro.
+    const mid = CARS[SCENE.car].W / 2;
+    while (placed.some((p) => Math.hypot(p.x - pos.x, p.y - pos.y) < 20)) pos.x += pos.x <= mid ? 22 : -22;
+    placed.push(pos);
+    return { ch, t, om, pos, est: distanceCm(head, pos) };
+  });
+}
+const measured = () => lsGet('dist', {}) || {};
+function mapLabel(sp) {
+  if (SCENE.mode === 'dist') {
+    const m = measured()[sp.ch];
+    return m ? `${Math.round(m)} cm` : `≈${sp.est}`;
+  }
+  const db = fadeDb(SCENE.fade, sp.om, sp.t);
+  return db ? `${db <= -40 ? 'mudo' : fmtDb(db)}` : '';
+}
+function mapSvg() {
+  const c = CARS[SCENE.car], sps = sceneSpeakers(), head = headPos(SCENE.car, SCENE.seat, SCENE.wheel);
+  const subY = Math.max(0, ...sps.map((sp) => sp.pos.y));
+  const top = c.dash - 80, bottom = Math.min(c.L + 5, Math.max(c.rear + 70, subY + 45));
+  const W = c.W, pad = 26, bed = SCENE.car === 'pickup';
+  const doorMid = (c.front + c.rear) / 2 + 2;
+  const wheel = (y) => [-6, W - 6].map((x) => `<rect x="${x}" y="${y - 32}" width="12" height="64" rx="5" class="cm-wheel"/>`).join('');
+  const rearAxle = c.L - (bed ? 115 : 95);
+  const seat = (cx, y, w) => `<rect x="${cx - w / 2}" y="${y - 6}" width="${w}" height="52" rx="10" class="cm-seat"/><rect x="${cx - w / 2 + 6}" y="${y + 34}" width="${w - 12}" height="12" rx="5" class="cm-seat back"/>`;
+  const bench = SCENE.car === 'van' || SCENE.car === 'suv' || SCENE.car === 'sedan' || SCENE.car === 'hatch' || bed;
+  const area = fadeArea(SCENE.car);
+  const parts = [
+    `<rect x="0" y="0" width="${W}" height="${c.L}" rx="38" class="cm-body"/>`,
+    wheel(c.dash - 45), wheel(rearAxle),
+    `<ellipse cx="-12" cy="${c.dash - 2}" rx="12" ry="7" class="cm-body"/><ellipse cx="${W + 12}" cy="${c.dash - 2}" rx="12" ry="7" class="cm-body"/>`,
+    `<path d="M14 ${c.dash - 38}H${W - 14}L${W - 22} ${c.dash + 6}H22Z" class="cm-glass"/>`,
+    bed
+      ? `<rect x="10" y="${c.cabinEnd + 8}" width="${W - 20}" height="${c.L - c.cabinEnd - 22}" rx="6" class="cm-bed"/><path d="M18 ${c.cabinEnd - 14}H${W - 18}" class="cm-line"/>`
+      : `<path d="M22 ${c.cabinEnd - 40}H${W - 22}L${W - 14} ${c.cabinEnd}H14Z" class="cm-glass"/>`,
+    `<path d="M3 ${c.dash + 12}V${c.rear + 35}M${W - 3} ${c.dash + 12}V${c.rear + 35}" class="cm-door"/>`,
+    `<path d="M-2 ${doorMid}h8M${W - 6} ${doorMid}h8" class="cm-line"/>`,
+    seat(W * 0.29, c.front - 4, 50), seat(W * 0.71, c.front - 4, 50),
+    bench ? `<rect x="${W * 0.12}" y="${c.rear - 10}" width="${W * 0.76}" height="52" rx="12" class="cm-seat"/>` : '',
+    `<path d="M${W / 2 - 16} ${c.dash + 20}h32v${c.front - c.dash + 10}h-32z" class="cm-console"/>`,
+  ];
+  if (SCENE.mode === 'fade') parts.push(`<rect x="${area.x0}" y="${area.y0}" width="${area.x1 - area.x0}" height="${area.y1 - area.y0}" rx="16" class="cm-area"/>
+    <path d="M${W / 2} ${area.y0}V${area.y1}M${area.x0} ${(area.y0 + area.y1) / 2}H${area.x1}" class="cm-cross"/>`);
+  parts.push(`<g class="cm-head"><circle cx="${head.x}" cy="${head.y + 8}" r="12"/><path d="M${head.x - 5} ${head.y - 2}L${head.x} ${head.y - 11}L${head.x + 5} ${head.y - 2}Z"/></g>`);
+  for (const sp of sps) {
+    const { x, y } = sp.pos, lblY = y + (y > c.rear ? 26 : -15);
+    parts.push(`<g class="cm-spk" data-spk="${sp.ch}"><circle cx="${x}" cy="${y}" r="11" fill="var(--c-${sp.t})"/><text x="${x}" y="${y + 4}" class="cm-n">${sp.ch + 1}</text>
+      <text x="${clamp(x, 18, W - 18)}" y="${lblY}" class="cm-lbl" id="spk-lbl-${sp.ch}">${esc(mapLabel(sp))}</text></g>`);
+  }
+  if (SCENE.mode === 'fade') {
+    const px = (area.x0 + area.x1) / 2 + SCENE.fade.x * (area.x1 - area.x0) / 2, py = (area.y0 + area.y1) / 2 + SCENE.fade.y * (area.y1 - area.y0) / 2;
+    parts.push(`<g id="fade-puck" transform="translate(${px} ${py})"><circle r="22" class="cm-puck-halo"/><circle r="13" class="cm-puck"/></g>`);
+  }
+  return `<svg id="car-map" class="${SCENE.mode}" viewBox="${-pad} ${top} ${W + 2 * pad} ${bottom - top}" role="img" aria-label="Mapa del vehículo visto desde arriba, frente hacia arriba">${parts.join('')}</svg>`;
+}
+// Actualiza el punto y las etiquetas sin redibujar el mapa (mientras se arrastra).
+function updateMapLive() {
+  const svg = $('car-map');
+  if (!svg) return;
+  const area = fadeArea(SCENE.car);
+  const px = (area.x0 + area.x1) / 2 + SCENE.fade.x * (area.x1 - area.x0) / 2, py = (area.y0 + area.y1) / 2 + SCENE.fade.y * (area.y1 - area.y0) / 2;
+  $('fade-puck')?.setAttribute('transform', `translate(${px} ${py})`);
+  for (const sp of sceneSpeakers()) { const t = $(`spk-lbl-${sp.ch}`); if (t) t.textContent = mapLabel(sp); }
+  if ($('fade-text')) $('fade-text').textContent = fadeText(SCENE.fade);
+  if ($('fade-center')) $('fade-center').disabled = !SCENE.fade.x && !SCENE.fade.y;
+}
+function mapPointer(svg) {
+  const toFade = (e) => {
+    const pt = new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.getScreenCTM().inverse());
+    const a = fadeArea(SCENE.car);
+    return { x: (pt.x - (a.x0 + a.x1) / 2) / ((a.x1 - a.x0) / 2), y: (pt.y - (a.y0 + a.y1) / 2) / ((a.y1 - a.y0) / 2) };
+  };
+  svg.addEventListener('pointerdown', (e) => {
+    if (SCENE.mode === 'dist') {
+      const g = e.target.closest('[data-spk]');
+      if (g) { const inp = document.querySelector(`[data-dist="${g.dataset.spk}"]`); inp?.focus(); inp?.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
+      return;
+    }
+    e.preventDefault();
+    SCENE.drag = e.pointerId;
+    svg.setPointerCapture(e.pointerId);
+    setFade(toFade(e));
+  });
+  svg.addEventListener('pointermove', (e) => { if (SCENE.drag === e.pointerId) setFade(toFade(e)); });
+  const end = (e) => {
+    if (SCENE.drag !== e.pointerId) return;
+    SCENE.drag = null;
+    if (SCENE.stale) { SCENE.stale = false; renderScene(); }
+  };
+  svg.addEventListener('pointerup', end);
+  svg.addEventListener('pointercancel', end);
+}
+function distRowsHtml() {
+  const st = S.state, dist = measured();
+  return sceneSpeakers().filter((sp) => st.delays?.[sp.ch]).map((sp) => {
+    const d = st.delays[sp.ch], res = SCENE.result?.[sp.ch];
+    const where = [sp.t === 'sub' ? '' : SITE[sp.om?.site], SIDE_TXT[sp.om?.side]].filter(Boolean).join(' ');
+    return `<div class="calc-row"><span><span class="dot" style="background:var(--c-${sp.t})"></span>Salida ${sp.ch + 1} <small class="muted">${esc(SPEAKER_TYPES[sp.t].short)} ${esc(where)}</small></span>
+      <span class="num-field"><input class="num dist" data-dist="${sp.ch}" value="${dist[sp.ch] ?? ''}" inputmode="decimal" enterkeyhint="next" autocomplete="off" placeholder="${sp.est}" aria-label="Distancia de la salida ${sp.ch + 1} en cm"><span class="unit">cm</span></span>
+      <span class="calc-res">${res != null ? `→ ${msToCm(res)} cm` : `${msToCm(d.ms)} cm`}<small class="muted">${trimNum((res ?? d.ms).toFixed(2))} ms</small></span></div>`;
+  }).join('');
+}
+function renderScene() {
+  const el = $('scene');
+  if (!el) return;
+  if (SCENE.drag != null) { SCENE.stale = true; return; }
+  if (deferRender(el, renderScene)) return;
+  const st = S.state, ready = S.wChar && st.gains;
+  const seg = (attr, opts, cur) => `<div class="seg" role="group">${opts.map(([v, t]) => `<button data-${attr}="${v}" class="${v === cur ? 'on' : ''}">${t}</button>`).join('')}</div>`;
+  const cars = CAR_KEYS.map((k) => `<button class="car-pick${k === SCENE.car ? ' on' : ''}" data-car="${k}" aria-pressed="${k === SCENE.car}">${carIcon(k)}<span>${CARS[k].name}</span></button>`).join('');
+  const hasRear = ready && sceneSpeakers().some((sp) => sp.om?.site === 1);
+  const fadeBody = `<p class="fade-read"><b id="fade-text">${fadeText(SCENE.fade)}</b><button id="fade-center"${SCENE.fade.x || SCENE.fade.y ? '' : ' disabled'}>Centrar</button></p>
+    <p class="note">Arrastra el punto hacia donde quieres que se concentre el sonido: hacia atrás suben (en proporción) los traseros, hacia la derecha los derechos. El subwoofer no cambia.${hasRear ? '' : ' <b>No hay salidas traseras en uso</b>: el adelante/atrás no tendrá efecto.'}</p>`;
+  const distBody = `<p class="note">Distancia desde tu cabeza hasta cada parlante, medida con cinta. Si no escribes nada se usa la estimada (en gris) según el vehículo. Toca un parlante en el mapa para ir a su casilla.</p>
+    ${distRowsHtml()}
+    <div class="row" style="margin-top:10px"><button id="calc-go" class="primary">Calcular y aplicar</button><button id="calc-est">Borrar medidas</button><button id="calc-zero">Todo a 0</button></div>`;
+  el.innerHTML = `
+  <section class="card">
+    <h3>Tu vehículo${helpBtn('car')}</h3>
+    <div class="car-picks">${cars}</div>
+    <div class="kv wide"><span>Volante</span>${seg('wheel', [['left', 'Izquierda'], ['right', 'Derecha']], SCENE.wheel)}</div>
+    <div class="kv wide"><span>Escuchas desde</span>${seg('seat', [['driver', 'Conductor'], ['passenger', 'Copiloto']], SCENE.seat)}</div>
+  </section>
+  ${ready ? `<div class="seg wide-seg" role="group" aria-label="Qué ajustar">
+      <button data-smode="fade" class="${SCENE.mode === 'fade' ? 'on' : ''}">Balance y fader</button><button data-smode="dist" class="${SCENE.mode === 'dist' ? 'on' : ''}">Distancias</button></div>
+  <section class="card map-card">
+    <div class="map-head"><b>${SCENE.mode === 'fade' ? 'Balance y fader' : 'Alineación temporal'}</b>${helpBtn(SCENE.mode === 'fade' ? 'fade' : 'delaycalc')}</div>
+    ${mapSvg()}
+    ${SCENE.mode === 'fade' ? fadeBody : distBody}
+  </section>` : '<p class="muted">Conecta el DSP para ver tus parlantes en el mapa.</p>'}`;
+  el.querySelectorAll('[data-car]').forEach((b) => b.addEventListener('click', () => { SCENE.car = b.dataset.car; lsSet('car', SCENE.car); SCENE.result = null; renderScene(); }));
+  el.querySelectorAll('[data-wheel]').forEach((b) => b.addEventListener('click', () => { SCENE.wheel = b.dataset.wheel; lsSet('wheel', SCENE.wheel); renderScene(); }));
+  el.querySelectorAll('[data-seat]').forEach((b) => b.addEventListener('click', () => { SCENE.seat = b.dataset.seat; lsSet('seat', SCENE.seat); renderScene(); }));
+  el.querySelectorAll('[data-smode]').forEach((b) => b.addEventListener('click', () => { SCENE.mode = b.dataset.smode; renderScene(); }));
+  if (!ready) return;
+  mapPointer($('car-map'));
+  $('fade-center')?.addEventListener('click', () => setFade({ x: 0, y: 0 }));
+  $('calc-go')?.addEventListener('click', () => calcAndApply().catch((er) => log('ERR', er.message)));
+  $('calc-est')?.addEventListener('click', () => { if (confirm('¿Borrar las distancias medidas y volver a las estimadas?')) { lsSet('dist', {}); renderScene(); } });
+  $('calc-zero')?.addEventListener('click', () => applyDelays(Object.fromEntries(st.delays.map((d, ch) => [ch, 0]).filter(([ch]) => inUse(ch))), 'Todos los retardos de las salidas en uso quedarán en 0:').catch((er) => log('ERR', er.message)));
+  el.querySelectorAll('[data-dist]').forEach((x) => x.addEventListener('change', () => { readDistances(); updateMapLive(); }));
+}
+// Distancias medidas (las casillas en blanco usan la estimada).
 function readDistances() {
   const dist = {};
   document.querySelectorAll('[data-dist]').forEach((el) => {
@@ -1999,21 +2191,24 @@ function readDistances() {
   return dist;
 }
 async function applyDelays(map, what) {
-  const list = Object.entries(map).map(([ch, ms]) => `salida ${+ch + 1}: ${trimNum(ms.toFixed(2))} ms`);
-  if (!list.length) { alert('Escribe al menos dos distancias.'); return; }
+  const list = Object.entries(map).map(([ch, ms]) => `salida ${+ch + 1}: ${msToCm(ms)} cm (${trimNum(ms.toFixed(2))} ms)`);
+  if (!list.length) { alert('No hay salidas para ajustar.'); return; }
   if (!confirm(`${what}\n\n${list.join('\n')}\n\n¿Aplicar?`)) return;
   let fails = 0;
   for (const [ch, ms] of Object.entries(map)) if (S.state.delays[ch].ms !== ms || S.state.delays[ch].bypass) { if (!(await setDelay(+ch, ms, false))) fails++; }
   log(fails ? 'WARN' : 'OK', `Retardos aplicados${fails ? ` con ${fails} errores` : ''}.`);
-  CALC.result = null;
-  renderAll(); renderControl();
+  SCENE.result = null;
+  renderAll(); renderControl(); renderScene();
 }
 async function calcAndApply() {
-  const dist = readDistances();
-  if (Object.keys(dist).length < 2) { alert('Escribe la distancia de al menos dos parlantes.'); return; }
-  CALC.result = delaysFromDistances(dist);
+  const meas = readDistances();
+  const sps = sceneSpeakers().filter((sp) => S.state.delays?.[sp.ch]);
+  const dist = Object.fromEntries(sps.map((sp) => [sp.ch, meas[sp.ch] ?? sp.est]));
+  if (Object.keys(dist).length < 2) { alert('Hacen falta al menos dos parlantes en uso.'); return; }
+  const nEst = sps.filter((sp) => meas[sp.ch] == null).length;
+  SCENE.result = delaysFromDistances(dist);
   const far = Object.entries(dist).sort((a, b) => b[1] - a[1])[0];
-  await applyDelays(CALC.result, `El más lejano es la salida ${+far[0] + 1} (${far[1]} cm) y queda sin retardo. Retardos:`);
+  await applyDelays(SCENE.result, `El más lejano es la salida ${+far[0] + 1} (${Math.round(far[1])} cm) y queda sin retardo.${nEst ? ` ${nEst} distancias son estimadas.` : ''} Retardos:`);
 }
 
 // ---------------------------------------------------------------------------
@@ -2413,7 +2608,7 @@ function init() {
   if (!navigator.bluetooth) $('nobt').hidden = false;
   let tab = 'home';
   try { tab = localStorage.getItem('dsp-web:tab') || 'home'; } catch { /* nada */ }
-  showTab(['home', 'eq', 'out', 'set'].includes(tab) ? tab : 'home');
+  showTab(TABS.includes(tab) ? tab : 'home');
   updateButtons();
   renderAll(); renderUI();
   autoReconnect();

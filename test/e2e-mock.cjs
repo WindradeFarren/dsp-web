@@ -241,19 +241,26 @@ const mock = () => {
   // --- Ganancia por salida ---
   await typeNum('gain:4', '-4.5');
   await page.waitForFunction(() => document.querySelector('#log').textContent.includes('Ganancia salida 5: -4.5 dB: aplicado'), null, { timeout: 15000 });
-  // --- Preset: guardar en el espacio 1, cambiar algo, cargar y comprobar que vuelve ---
+  // --- Preset: guardar en el espacio 1 (pide nombre), volver a guardar en él (no pregunta),
+  // cambiar algo, cargar y comprobar que vuelve ---
   page.removeAllListeners('dialog');
-  page.on('dialog', (d) => (d.type() === 'prompt' ? d.accept('Prueba') : d.accept()));
+  let asked = 0;
+  page.on('dialog', (d) => { if (d.type() === 'prompt') { asked++; d.accept('Prueba'); } else d.accept(); });
   await tab('set');
   await page.click('[data-save="0"]');
   await page.waitForFunction(() => document.querySelector('#log').textContent.includes('Guardado "Prueba"'), null, { timeout: 5000 });
   await typeNum('gain:4', '-10');
   await page.waitForFunction(() => document.querySelector('#log').textContent.includes('Ganancia salida 5: -10 dB: aplicado'), null, { timeout: 15000 });
+  await page.click('[data-save="0"]');
+  await page.waitForFunction(() => (document.querySelector('#log').textContent.match(/Guardado "Prueba"/g) || []).length >= 2, null, { timeout: 5000 });
+  if (asked !== 1) errors.push(`Guardar en el espacio en uso no debería pedir nombre (preguntas: ${asked})`);
+  await typeNum('gain:4', '-4.5');
+  await page.waitForFunction(() => document.querySelector('#log').textContent.includes('Ganancia salida 5: -4.5 dB: aplicado'), null, { timeout: 15000 });
   await page.click('[data-load="0"]');
   await page.waitForFunction(() => (document.querySelector('#log').textContent.match(/Lectura completa/g) || []).length >= 3, null, { timeout: 90000 });
   const g5 = await sliderVal('gain:4');
-  console.log('Ganancia salida 5 tras cargar el preset:', g5);
-  if (g5 !== '-4.5') errors.push('El preset no restauró la ganancia');
+  console.log('Ganancia salida 5 tras cargar el preset:', g5, '· preguntas de nombre:', asked);
+  if (g5 !== '-10') errors.push('El preset no restauró la ganancia');
   // Ganancia común: -3 dB a todas las salidas en uso
   const before = await page.evaluate(() => window.__mock.gains.map((b) => ((b[0] | (b[1] << 8)) << 16 >> 16) / 100));
   await tab('home');
@@ -351,15 +358,37 @@ const mock = () => {
   await typeNum('gain:0', '-2');
   await waitM(() => [0, 1].every((c) => ((window.__mock.gains[c][0] | (window.__mock.gains[c][1] << 8)) << 16 >> 16) === -200));
   console.log('Enlace I/D: salidas 1 y 2 =', await gainOf(0), await gainOf(1));
-  // Retardo por salida y calculadora de distancias
-  await typeNum('delay:4', '1,5');
-  await waitM(() => (window.__mock.delays[4][0] | (window.__mock.delays[4][1] << 8)) === 150);
-  await page.click('#calc > summary');
+  // Retardo por salida en centímetros (50 cm = 1,46 ms)
+  await typeNum('delay:4', '50');
+  await waitM(() => (window.__mock.delays[4][0] | (window.__mock.delays[4][1] << 8)) === 146);
+  // Pestaña Auto: distancias (medidas + estimadas) y calcular
+  await tab('car');
+  await page.click('[data-car="pickup"]');
+  await page.click('[data-smode="dist"]');
+  const nRows = await page.$$eval('[data-dist]', (els) => els.length);
+  const sentBefore = await m(() => window.__mock.sets.filter((x) => x === 'DELAY_SET').length);
   await page.fill('[data-dist="0"]', '100');
   await page.fill('[data-dist="1"]', '134,3');
   await page.click('#calc-go');
-  await waitM(() => (window.__mock.delays[0][0] | (window.__mock.delays[0][1] << 8)) === 100 && window.__mock.delays[0][2] === 0);
-  console.log('Retardos: salida 5 = 1,5 ms; calculadora (100 cm / 134,3 cm) → salida 1 = 1 ms');
+  await waitM((n) => window.__mock.sets.filter((x) => x === 'DELAY_SET').length > n, sentBefore);
+  await logHas('Retardos aplicados');
+  console.log('Auto → distancias:', nRows, 'parlantes; retardo salida 1 =', await m(() => (window.__mock.delays[0][0] | (window.__mock.delays[0][1] << 8)) / 100), 'ms');
+  // Balance: arrastrar el punto al borde derecho baja los parlantes izquierdos (no el sub)
+  await page.click('[data-smode="fade"]');
+  const g0 = await gainOf(0), g8 = await gainOf(8), g1 = await gainOf(1);
+  const pk = await page.$eval('#fade-puck', (el) => { const r = el.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
+  const mp = await page.$eval('#car-map', (el) => { const r = el.getBoundingClientRect(); return { r: r.right }; });
+  await page.mouse.move(pk.x, pk.y); await page.mouse.down();
+  await page.mouse.move((pk.x + mp.r) / 2 + 5, pk.y, { steps: 5 }); await page.mouse.up();
+  await waitM(([a]) => ((window.__mock.gains[0][0] | (window.__mock.gains[0][1] << 8)) << 16 >> 16) / 100 < a - 3, [g0], 30000);
+  await page.waitForTimeout(1500);
+  const fadeTxt = await page.$eval('#fade-text', (el) => el.textContent);
+  console.log('Balance:', fadeTxt, '· salida 1', g0, '→', await gainOf(0), '· salida 2', g1, '→', await gainOf(1), '· sub', g8, '→', await gainOf(8));
+  if (await gainOf(8) !== g8 || await gainOf(1) !== g1) errors.push('El balance cambió el sub o el lado derecho');
+  await page.click('#fade-center');
+  await waitM(([a]) => ((window.__mock.gains[0][0] | (window.__mock.gains[0][1] << 8)) << 16 >> 16) / 100 === a, [g0], 30000);
+  console.log('Centrar: salida 1 vuelve a', await gainOf(0));
+  await tab('out');
   // Solo de la salida 9 (con su pareja 10): las demás se silencian y luego se restauran
   await page.click('[data-solo="8"]');
   await waitM(() => window.__mock.gains.every((g, c) => (c >= 8 ? g[2] === 0 || c === 9 : g[2] === 1)), null, 30000);
@@ -402,7 +431,7 @@ const mock = () => {
   console.log('Entrada AUX, atenuación 5, puerta −80 dB, mezcla 50 %, remote 3000: OK');
   // Capturas a ancho de iPhone
   await page.setViewportSize({ width: 390, height: 844 });
-  for (const t of ['home', 'eq', 'out', 'set']) {
+  for (const t of ['home', 'eq', 'car', 'out', 'set']) {
     await tab(t); await page.waitForTimeout(300);
     await page.screenshot({ path: path.resolve(__dirname, `../dist/iphone-${t}.png`), fullPage: true });
   }

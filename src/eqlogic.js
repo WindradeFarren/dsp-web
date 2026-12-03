@@ -91,15 +91,16 @@ export const STARTER_CURVES = {
 
 // Instantánea de la configuración para los presets de usuario (sin el volumen maestro).
 export const PRESET_VERSION = 1;
-export function makeSnapshot({ name, model, proId, outputs, types, general, eq, hpf, lpf, gains }) {
+export function makeSnapshot({ name, model, proId, outputs, types, general, eq, hpf, lpf, gains, delays, fade }) {
   return {
     format: 'dsp-web-preset', version: PRESET_VERSION, name, model, proId,
-    date: new Date().toISOString(), outputs, types, general,
+    date: new Date().toISOString(), outputs, types, general, ...(fade ? { fade: { x: fade.x, y: fade.y } } : {}),
     channels: Array.from({ length: outputs }, (_, ch) => ({
       eq: (eq?.[ch] || []).map((b) => ({ fc: b.fc, gainDb: b.gainDb, q: b.q, type: b.type, bypass: b.bypass })),
       hpf: hpf?.[ch] ? { fc: hpf[ch].fc, type: hpf[ch].type, bypass: hpf[ch].bypass } : null,
       lpf: lpf?.[ch] ? { fc: lpf[ch].fc, type: lpf[ch].type, bypass: lpf[ch].bypass } : null,
       gain: gains?.[ch] ? { gainDb: gains[ch].gainDb, mute: gains[ch].mute, phase180: gains[ch].phase180 } : null,
+      delay: delays?.[ch] ? { ms: delays[ch].ms, bypass: delays[ch].bypass } : null,
     })),
   };
 }
@@ -114,6 +115,7 @@ export function checkSnapshot(p, proId, outputs) {
     for (const b of c.eq || []) if (!(b.gainDb >= EQ_MIN && b.gainDb <= EQ_MAX && b.fc >= 20 && b.fc <= 20000)) return 'Valores de EQ fuera de rango.';
     for (const f of [c.hpf, c.lpf]) if (f && !(f.fc >= 20 && f.fc <= 20000 && f.type >= 0 && f.type <= 13)) return 'Valores de filtro fuera de rango.';
     if (c.gain && !(c.gain.gainDb >= -60 && c.gain.gainDb <= 6)) return 'Ganancia fuera de rango.';
+    if (c.delay && !(c.delay.ms >= 0 && c.delay.ms <= 650)) return 'Retardo fuera de rango.';
   }
   return null;
 }

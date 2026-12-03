@@ -335,6 +335,40 @@ button.solo { padding: 6px 12px; font-size: 14px; }
 #eq-param:empty { display: none; }
 #eq-param .ctl-top button { padding: 6px 10px; font-size: 13px; }
 #eq-fc { width: 70px; }
+
+/* Pestaña Auto: vehículo y mapa */
+.car-picks { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; margin-bottom: 10px; }
+.car-pick { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 2px 6px; font-size: 11.5px; color: var(--muted); background: var(--panel2); border: 1.5px solid transparent; }
+.car-pick svg { width: 100%; max-width: 54px; height: auto; }
+.car-pick.on { color: var(--text); border-color: var(--accent); }
+.car-pick.on svg { color: var(--accent); }
+.wide-seg { display: flex; margin: 0; }
+.wide-seg button { flex: 1; }
+.map-head { display: flex; align-items: center; margin-bottom: 6px; }
+#car-map { display: block; width: 100%; max-height: 62vh; margin: 0 auto; touch-action: none; user-select: none; -webkit-user-select: none; }
+#car-map.fade { cursor: grab; }
+.cm-body { fill: var(--panel2); stroke: var(--panel3); stroke-width: 2; }
+.cm-wheel { fill: #2a2a2e; }
+.cm-glass { fill: #1d2a36; }
+.cm-bed { fill: var(--panel); stroke: var(--panel3); stroke-width: 2; }
+.cm-line, .cm-door { stroke: var(--panel3); stroke-width: 2; fill: none; }
+.cm-seat { fill: var(--panel3); }
+.cm-seat.back { fill: #57575d; }
+.cm-console { fill: var(--panel); }
+.cm-area { fill: rgba(250, 45, 72, .06); stroke: rgba(250, 45, 72, .35); stroke-dasharray: 6 6; stroke-width: 1.5; }
+.cm-cross { stroke: rgba(255, 255, 255, .12); stroke-width: 1.5; }
+.cm-head circle, .cm-head path { fill: #f2f2f7; }
+.cm-spk circle { stroke: #000; stroke-width: 2; }
+.cm-n { fill: #000; font: 700 12px system-ui; text-anchor: middle; pointer-events: none; }
+.cm-lbl { fill: var(--text); font: 600 12px system-ui; text-anchor: middle; paint-order: stroke; stroke: var(--panel); stroke-width: 4px; pointer-events: none; }
+#car-map.dist .cm-spk { cursor: pointer; }
+.cm-puck { fill: var(--accent); stroke: #fff; stroke-width: 3; }
+.cm-puck-halo { fill: rgba(250, 45, 72, .25); }
+.fade-read { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin: 10px 0 0; }
+.calc-res small { display: block; }
+.dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; vertical-align: 0; }
+.slot.on b { color: var(--accent); }
+.tile.on .tile-art { box-shadow: 0 0 0 3px var(--accent) inset; }
 </style>
 </head>
 <body>
@@ -372,6 +406,12 @@ button.solo { padding: 6px 12px; font-size: 14px; }
   <div id="eq"><p class="muted">Conecta el DSP para ecualizar.</p></div>
   <div id="eqpresets"></div>
   <div id="autoeq"></div>
+</main>
+
+<!-- ============================ AUTO ============================ -->
+<main class="tab" id="tab-car" hidden>
+  <div class="large-title"><h1>Auto</h1></div>
+  <div id="scene"><p class="muted">Conecta el DSP para ver tus parlantes en el mapa.</p></div>
 </main>
 
 <!-- ============================ SALIDAS ============================ -->
@@ -451,6 +491,7 @@ button.solo { padding: 6px 12px; font-size: 14px; }
 <nav class="tabbar" aria-label="Secciones">
   <button data-tab="home" class="on"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 3.2 2.8 11a1 1 0 0 0 1.3 1.5l.9-.8V20a1 1 0 0 0 1 1h4.5v-5.5h3V21H18a1 1 0 0 0 1-1v-8.3l.9.8a1 1 0 0 0 1.3-1.5Z"/></svg>Inicio</button>
   <button data-tab="eq"><svg viewBox="0 0 24 24" fill="currentColor"><rect x="3" y="10" width="2.6" height="10" rx="1.3"/><rect x="8" y="4" width="2.6" height="16" rx="1.3"/><rect x="13" y="8" width="2.6" height="12" rx="1.3"/><rect x="18" y="13" width="2.6" height="7" rx="1.3"/></svg>EQ</button>
+  <button data-tab="car"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M6.2 4.5A2 2 0 0 1 8.1 3h7.8a2 2 0 0 1 1.9 1.5L19 9h.5A1.5 1.5 0 0 1 21 10.5V17a1 1 0 0 1-1 1h-1v1.5a1.5 1.5 0 0 1-3 0V18H8v1.5a1.5 1.5 0 0 1-3 0V18H4a1 1 0 0 1-1-1v-6.5A1.5 1.5 0 0 1 4.5 9H5Zm1.9.5L7.1 9h9.8l-1-4ZM6.5 12a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Zm11 0a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Z"/></svg>Auto</button>
   <button data-tab="out"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 2h12a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Zm6 3a2 2 0 1 0 0 4 2 2 0 0 0 0-4Zm0 6a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9Zm0 2.5a2 2 0 1 1 0 4 2 2 0 0 1 0-4Z"/></svg>Salidas</button>
   <button data-tab="set"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M19.4 13a7.6 7.6 0 0 0 0-2l2-1.6-2-3.4-2.4 1a7.5 7.5 0 0 0-1.7-1L15 3.4h-4l-.4 2.6a7.5 7.5 0 0 0-1.7 1l-2.4-1-2 3.4 2 1.6a7.6 7.6 0 0 0 0 2l-2 1.6 2 3.4 2.4-1c.5.4 1.1.7 1.7 1l.4 2.6h4l.4-2.6c.6-.3 1.2-.6 1.7-1l2.4 1 2-3.4ZM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Z" transform="translate(-1 0)"/></svg>Ajustes</button>
 </nav>
