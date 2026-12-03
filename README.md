@@ -11,7 +11,7 @@ Herramienta de diagnóstico por Bluetooth (Web Bluetooth) para el DSP LD8A10P.
 - **Mi subwoofer** (Salidas): perfiles con parámetros seguros (por ahora Pioneer TS-WX130EA, o personalizado): subsónico, paso bajo, EQ y ganancia limitados en las salidas de sub para que no se caliente.
 - **Deshacer** (botón flotante): vuelve atrás el último grupo de cambios enviados al DSP, hasta 30 pasos.
 - **Enlace por pareja:** el enlace izquierda/derecha se activa en general o pareja por pareja.
-- **Toques seguros:** barra de desplazamiento a la derecha; los deslizadores solo cambian al arrastrarlos de lado y el gráfico del EQ y el mapa piden mantener presionado.
+- **Toques seguros:** los deslizadores solo cambian al arrastrarlos de lado y el gráfico del EQ y el mapa piden mantener presionado.
 - **Protocolo:** [docs/PROTOCOLO.md](docs/PROTOCOLO.md)
 
 ## Desarrollo

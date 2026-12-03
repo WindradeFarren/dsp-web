@@ -536,56 +536,6 @@ function touchGate(el, { begin, move, end, tap, immediate }) {
   el.addEventListener('pointercancel', (e) => fin(e, true));
 }
 
-// Barra de desplazamiento a la derecha (se puede quitar en Ajustes).
-const RAIL = { drag: null };
-const railOn = () => { try { return localStorage.getItem('dsp-web:opt-rail') !== '0'; } catch { return true; } };
-function updateRail() {
-  const rail = $('rail'), th = $('rail-thumb');
-  if (!rail) return;
-  const on = railOn();
-  document.body.classList.toggle('has-rail', on);
-  const doc = document.documentElement, max = doc.scrollHeight - window.innerHeight;
-  rail.hidden = !on || max < 8;
-  if (rail.hidden) return;
-  const h = rail.clientHeight, tH = Math.max(48, h * window.innerHeight / doc.scrollHeight);
-  th.style.height = `${tH}px`;
-  th.style.top = `${(h - tH) * clamp(window.scrollY / max, 0, 1)}px`;
-}
-function initRail() {
-  const rail = $('rail'), th = $('rail-thumb');
-  if (!rail) return;
-  let queued = false;
-  const later = () => { if (!queued) { queued = true; requestAnimationFrame(() => { queued = false; updateRail(); }); } };
-  window.addEventListener('scroll', later, { passive: true });
-  window.addEventListener('resize', later);
-  new MutationObserver(later).observe(document.body, { childList: true, subtree: true });
-  $('opt-rail')?.addEventListener('change', () => setTimeout(updateRail, 0));
-  rail.addEventListener('pointerdown', (e) => {
-    e.preventDefault();
-    stopFling();
-    const r = th.getBoundingClientRect();
-    if (e.clientY >= r.top && e.clientY <= r.bottom) {
-      RAIL.drag = { id: e.pointerId, off: e.clientY - r.top };
-      rail.setPointerCapture(e.pointerId);
-      rail.classList.add('drag');
-    } else {
-      // Tocar encima o debajo de la barra: una pantalla arriba o abajo.
-      window.scrollBy({ top: (e.clientY < r.top ? -1 : 1) * window.innerHeight * 0.8, behavior: 'smooth' });
-    }
-  });
-  rail.addEventListener('pointermove', (e) => {
-    const d = RAIL.drag;
-    if (!d || e.pointerId !== d.id) return;
-    const rr = rail.getBoundingClientRect(), tH = th.offsetHeight;
-    const f = clamp((e.clientY - d.off - rr.top) / Math.max(1, rr.height - tH), 0, 1);
-    window.scrollTo(0, f * (document.documentElement.scrollHeight - window.innerHeight));
-  });
-  const end = (e) => { if (RAIL.drag?.id === e.pointerId) { RAIL.drag = null; rail.classList.remove('drag'); } };
-  rail.addEventListener('pointerup', end);
-  rail.addEventListener('pointercancel', end);
-  updateRail();
-}
-
 function eqPointer(svg) {
   let drag = null;
   const toSvg = (ev) => {
@@ -1175,7 +1125,6 @@ function showTab(name) {
   for (const t of TABS) $(`tab-${t}`).hidden = t !== name;
   document.querySelectorAll('.tabbar button').forEach((b) => b.classList.toggle('on', b.dataset.tab === name));
   window.scrollTo(0, 0);
-  updateRail();
   try { localStorage.setItem('dsp-web:tab', name); } catch { /* sin almacenamiento */ }
   if (name === 'eq') drawEqGraph();
 }
@@ -1332,7 +1281,7 @@ function renderControl() {
       <div class="toggles"><label><input type="checkbox" class="ch-mute" data-ch="${i}"${g.mute ? ' checked' : ''}> Silenciar</label>
       <label><input type="checkbox" class="ch-phase" data-ch="${i}"${g.phase180 ? ' checked' : ''}> Invertir fase</label>${helpBtn('phase')}
       <span style="flex:1"></span><button class="solo${solo ? ' primary' : ''}" data-solo="${i}" aria-pressed="${solo}">${solo ? 'Solo ✓' : 'Solo'}</button>${helpBtn('solo')}</div>` : '';
-    const dl = st.delays?.[i] ? ctlHtml(`delay:${i}`, `Retardo <small class="muted" data-val="delay:${i}">${fmtMs(st.delays[i].ms)}</small>`, msToCm(st.delays[i].ms), 'delay') : '';
+    const dl = st.delays?.[i] ? ctlHtml(`dist:${i}`, `Distancia <small class="muted">· retardo ${trimNum(st.delays[i].ms.toFixed(2))} ms</small>`, Math.round(distOf(i)), 'delay') : '';
     const p = pendingSuggestion(i), sug = p?.sug;
     const sugg = sug ? `<div class="sugg">Sugerido: paso alto ${xoText(sug.hpf)} · paso bajo ${xoText(sug.lpf)}
       ${p.todo.length ? `<button data-sugg="${i}">Aplicar</button>` : '<span style="color:var(--ok)">✓ aplicado</span>'}</div>` : '';
@@ -1875,8 +1824,11 @@ const clone = (v) => (v == null ? v : JSON.parse(JSON.stringify(v)));
 function undoSnap() {
   const st = S.state;
   if (!st.gains) return null;
+  // Comparando "Sin EQ" con curva plana: en el DSP está todo a 0, pero lo que vale es la curva real.
+  const flat = AB.off && AB.method === 'flat';
+  const eq = flat && st.eq ? Object.fromEntries(Object.keys(st.eq).map((ch) => [ch, st.eq[ch].map((b, i) => ({ ...b, gainDb: targetGains(+ch)[i] }))])) : st.eq;
   return {
-    dev: clone({ master: st.master, booster: st.booster, gains: st.gains, hpf: st.hpf, lpf: st.lpf, delays: st.delays, eq: st.eq, mix: st.mix, noiseGate: st.noiseGate, srcAtten: st.srcAtten, inSrc: st.inSrc, remote: st.remote }),
+    dev: clone({ master: st.master, booster: st.booster, gains: st.gains, hpf: st.hpf, lpf: st.lpf, delays: st.delays, eq, mix: st.mix, noiseGate: st.noiseGate, srcAtten: st.srcAtten, inSrc: st.inSrc, remote: st.remote }),
     loc: clone({ general: EQ.general, own: EQ.own, types: EQ.types, offset: GAIN.offset, gown: GAIN.own, fade: SCENE.fade }),
   };
 }
@@ -1914,7 +1866,6 @@ function renderUndo() {
 }
 async function undoLast() {
   if (UNDO.busy || !S.wChar) return;
-  if (AB.off) { alert('Vuelve a "Con EQ" antes de deshacer.'); return; }
   while (SL.d || EQ.syncing || GAIN.running) await sleep(60);
   if (UNDO.open) undoClose();
   const e = UNDO.stack.pop();
@@ -1955,12 +1906,19 @@ async function undoRestore({ dev: d, loc: l }) {
   for (const [ch, dl] of (d.delays || []).entries()) {
     if (st.delays?.[ch] && !same(dl, st.delays[ch])) await put(cmd.delaySet(a, ch, dl), `Retardo salida ${ch + 1}`, () => { st.delays[ch] = dl; });
   }
+  // Con "Sin EQ" activo: si se compara con bypass, se envía igual (el DSP lo guarda desactivado);
+  // si se compara con curva plana, se restauran las capas y se envía al volver a "Con EQ".
+  const flat = AB.off && AB.method === 'flat';
   for (const [k, bands] of Object.entries(d.eq || {})) {
     const ch = +k, cur = st.eq?.[ch];
     if (!cur) continue;
     for (const [i, b] of bands.entries()) {
-      if (cur[i] && (cur[i].fc !== b.fc || cur[i].q !== b.q)) await put(cmd.eqSet(a, ch, i, b), `EQ salida ${ch + 1} ${fmtHz(b.fc)}`, () => { cur[i] = { ...cur[i], fc: b.fc, q: b.q, gainDb: b.gainDb }; });
+      if (cur[i] && (cur[i].fc !== b.fc || cur[i].q !== b.q)) {
+        const nb = { ...cur[i], fc: b.fc, q: b.q, gainDb: flat ? cur[i].gainDb : b.gainDb };
+        await put(cmd.eqSet(a, ch, i, nb), `EQ salida ${ch + 1} ${fmtHz(b.fc)}`, () => { cur[i] = nb; });
+      }
     }
+    if (flat) { EQ.dirty.add(ch); continue; }
     if (bands.some((b, i) => cur[i]?.gainDb !== b.gainDb) && !(await sendEqChannel(ch, bands.map((b) => b.gainDb)))) fails++;
   }
   for (const [i, b] of (d.booster || []).entries()) {
@@ -1975,7 +1933,7 @@ async function undoRestore({ dev: d, loc: l }) {
   if (d.remote && !same(d.remote, st.remote)) await put(cmd.remoteDelaySet(a, d.remote), 'Remote', () => { st.remote = d.remote; });
   EQ.own = l.own || {};
   GAIN.own = l.gown || {};
-  if (fails) { deriveOwn(); deriveOwnGain(); }
+  if (fails && !flat) { deriveOwn(); deriveOwnGain(); }
   return fails;
 }
 
@@ -2148,6 +2106,10 @@ function extraSpec(k, a, b) {
     case 'delay':
       // Se ajusta en centímetros de distancia (hasta 2 m); al DSP se envía en ms.
       return st.delays?.[a] ? { title: `Retardo salida ${+a + 1}`, min: 0, max: Math.max(DELAY_CM_MAX, msToCm(st.delays[a].ms)), unit: 'cm', dec: 0, step: 1, coarse: 1, signed: false, fmt: (v) => fmtMs(cmToMs(v)), get: () => msToCm(st.delays[a].ms), send: (v) => setDelay(+a, cmToMs(v)) } : null;
+    case 'dist':
+      // Distancia del parlante a la cabeza: la misma que en la pestaña Auto. Al cambiarla se
+      // recalculan los retardos de todas las salidas (el más lejano queda en 0).
+      return st.delays?.[a] && inUse(+a) ? { title: `Distancia salida ${+a + 1}`, min: 10, max: DIST_MAX, unit: 'cm', dec: 0, step: 1, coarse: 1, signed: false, fmt: (v) => `${v} cm`, get: () => Math.round(distOf(+a)), send: (v) => setDistance(+a, v) } : null;
     case 'eqq':
       return EQ.sel != null && selBand() ? { title: `Q de la banda ${fmtHz(selBand().fc)}`, min: 0.3, max: 15, unit: '', dec: 2, step: 0.05, coarse: 0.1, signed: false, fmt: (v) => `Q ${trimNum((+v).toFixed(2))}`, get: () => selBand().q, send: (v) => setEqParam({ q: v }) } : null;
     case 'mix':
@@ -2421,6 +2383,25 @@ function sceneSpeakers() {
   });
 }
 const measured = () => lsGet('dist', {}) || {};
+const DIST_MAX = 400;
+// Distancia de cada salida en uso: la medida o, si no hay, la estimada para el vehículo.
+function sceneDistances() {
+  const meas = measured();
+  return Object.fromEntries(sceneSpeakers().filter((sp) => S.state.delays?.[sp.ch]).map((sp) => [sp.ch, meas[sp.ch] ?? sp.est]));
+}
+const distOf = (ch) => sceneDistances()[ch] ?? 0;
+async function setDistance(ch, cm) {
+  lsSet('dist', { ...measured(), [ch]: cm });
+  const target = delaysFromDistances(sceneDistances());
+  let fails = 0;
+  for (const [c, ms] of Object.entries(target)) {
+    const d = S.state.delays[c];
+    if (d && (d.ms !== ms || d.bypass)) { if (!(await setDelay(+c, ms, false))) fails++; }
+  }
+  if (fails) log('WARN', `Retardos: ${fails} errores.`);
+  SCENE.result = null;
+  renderAll(); renderControl(); renderScene();
+}
 function mapLabel(sp) {
   if (SCENE.mode === 'dist') {
     const m = measured()[sp.ch];
@@ -2516,7 +2497,7 @@ function distRowsHtml() {
     const where = [sp.t === 'sub' ? '' : SITE[sp.om?.site], SIDE_TXT[sp.om?.side]].filter(Boolean).join(' ');
     return `<div class="calc-row"><span><span class="dot" style="background:var(--c-${sp.t})"></span>Salida ${sp.ch + 1} <small class="muted">${esc(SPEAKER_TYPES[sp.t].short)} ${esc(where)}</small></span>
       <span class="num-field"><input class="num dist" data-dist="${sp.ch}" value="${dist[sp.ch] ?? ''}" inputmode="decimal" enterkeyhint="next" autocomplete="off" placeholder="${sp.est}" aria-label="Distancia de la salida ${sp.ch + 1} en cm"><span class="unit">cm</span></span>
-      <span class="calc-res">${res != null ? `→ ${msToCm(res)} cm` : `${msToCm(d.ms)} cm`}<small class="muted">${trimNum((res ?? d.ms).toFixed(2))} ms</small></span></div>`;
+      <span class="calc-res">retardo<small class="muted">${trimNum((res ?? d.ms).toFixed(2))} ms</small></span></div>`;
   }).join('');
 }
 function renderScene() {
@@ -2966,12 +2947,11 @@ function init() {
   document.querySelectorAll('.tabbar button').forEach((b) => b.addEventListener('click', () => showTab(b.dataset.tab)));
   document.addEventListener('click', (e) => { const g = e.target.closest('[data-go]'); if (g) showTab(g.dataset.go); });
   // Recordar las opciones de la pestaña Ajustes
-  for (const id of ['opt-autoread', 'opt-autoconn', 'opt-rail']) {
+  for (const id of ['opt-autoread', 'opt-autoconn']) {
     try { const v = localStorage.getItem(`dsp-web:${id}`); if (v != null) $(id).checked = v === '1'; } catch { /* nada */ }
     $(id).addEventListener('change', (e) => { try { localStorage.setItem(`dsp-web:${id}`, e.target.checked ? '1' : '0'); } catch { /* nada */ } });
   }
   bindControls();
-  initRail();
   $('undo-btn').addEventListener('click', () => undoLast().catch((e) => log('ERR', e.message)));
   document.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z' && !e.target.matches?.('input, textarea, select')) { e.preventDefault(); undoLast().catch((er) => log('ERR', er.message)); }

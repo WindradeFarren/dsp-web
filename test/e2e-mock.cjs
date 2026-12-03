@@ -383,13 +383,35 @@ const mock = () => {
   if (await gainOf(1) !== -2) errors.push('Deshacer tocó la salida 2');
   console.log('Deshacer ×2: salidas 1, 2, 5, 6 =', await gainOf(0), await gainOf(1), await gainOf(4), await gainOf(5));
   await page.check('#opt-link');
-  // Retardo por salida en centímetros (50 cm = 1,46 ms)
-  await typeNum('delay:4', '50');
-  await waitM(() => (window.__mock.delays[4][0] | (window.__mock.delays[4][1] << 8)) === 146);
+  // Deshacer con "Sin EQ" activo
+  await tab('home');
+  await page.click('[data-ab="off"]');
+  await waitM(() => window.__mock.eq.every((ch) => ch.every((b) => b[7] === 1)));
+  await tab('out');
+  const g4 = await gainOf(4);
+  await page.waitForTimeout(1700);
+  await typeNum('gain:4', '-9');
+  await waitM(() => ((window.__mock.gains[4][0] | (window.__mock.gains[4][1] << 8)) << 16 >> 16) === -900);
+  await page.click('#undo-btn');
+  await waitM(([a]) => ((window.__mock.gains[4][0] | (window.__mock.gains[4][1] << 8)) << 16 >> 16) / 100 === a, [g4], 30000);
+  console.log('Deshacer con "Sin EQ": salida 5', -9, '→', await gainOf(4));
+  await tab('home');
+  await page.click('[data-ab="on"]');
+  await waitM(() => window.__mock.eq.every((ch) => ch.every((b) => b[7] === 0)));
+  await tab('out');
+  // Distancia en Salidas = la de Auto: al cambiarla se recalculan los retardos (el más lejano en 0)
+  await typeNum('dist:4', '50');
+  await page.waitForFunction(() => document.querySelector('#log').textContent.includes('Retardo salida 5'), null, { timeout: 15000 });
+  await page.waitForTimeout(1500);
+  const dls = await m(() => window.__mock.delays.map((d) => (d[0] | (d[1] << 8)) / 100));
+  const far = await page.$$eval('.slider[data-k^="dist:"]', (els) => Math.max(...els.map((e) => +e.getAttribute('aria-valuenow'))));
+  console.log('Distancia salida 5 = 50 cm → retardos', dls.join(' '), '· más lejano', far, 'cm');
+  if (Math.abs(dls[4] - Math.round((far - 50) / 34.3 * 100) / 100) > 0.011) errors.push('La distancia no dio el retardo esperado');
   // Pestaña Auto: distancias (medidas + estimadas) y calcular
   await tab('car');
   await page.click('[data-car="pickup"]');
   await page.click('[data-smode="dist"]');
+  if (await page.$eval('[data-dist="4"]', (el) => el.value) !== '50') errors.push('La distancia de Salidas no aparece en Auto');
   const nRows = await page.$$eval('[data-dist]', (els) => els.length);
   const sentBefore = await m(() => window.__mock.sets.filter((x) => x === 'DELAY_SET').length);
   await page.fill('[data-dist="0"]', '100');
@@ -450,7 +472,6 @@ const mock = () => {
   await touchOn('gain:4', [[12, 1], [30, 2]]);
   await waitM(([b]) => ((window.__mock.gains[4][0] | (window.__mock.gains[4][1] << 8)) << 16 >> 16) / 100 !== b, [gBefore]);
   console.log('Táctil: toque y scroll vertical sin cambios; arrastre lateral → salida 5', gBefore, '→', await gainOf(4));
-  console.log('Barra de desplazamiento visible:', await page.$eval('#rail', (el) => !el.hidden));
   // Solo de la salida 9 (con su pareja 10): las demás se silencian y luego se restauran
   await page.click('[data-solo="8"]');
   await waitM(() => window.__mock.gains.every((g, c) => (c >= 8 ? g[2] === 0 || c === 9 : g[2] === 1)), null, 30000);

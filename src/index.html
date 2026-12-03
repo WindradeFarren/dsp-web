@@ -32,17 +32,6 @@ body {
 }
 body.sheet-open { overflow: hidden; }
 
-/* Barra de desplazamiento a la derecha: una franja sin controles para subir y bajar */
-#rail { position: fixed; right: 0; top: calc(env(safe-area-inset-top) + 6px); bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 6px);
-  width: 30px; z-index: 15; touch-action: none; -webkit-user-select: none; user-select: none; }
-#rail::before { content: ""; position: absolute; top: 0; bottom: 0; left: 12px; width: 6px; border-radius: 3px; background: rgba(255, 255, 255, .08); }
-#rail-thumb { position: absolute; left: 3px; width: 24px; min-height: 48px; border-radius: 12px; }
-#rail-thumb::before { content: ""; position: absolute; top: 4px; bottom: 4px; left: 8px; width: 8px; border-radius: 4px; background: rgba(255, 255, 255, .45); }
-#rail.drag #rail-thumb::before { background: var(--accent); }
-#rail[hidden] { display: none; }
-body.has-rail .tab { padding-right: 44px; }
-body.has-rail .shelf { margin-right: -44px; padding-right: 44px; }
-
 /* Deshacer: botón flotante sobre la barra de pestañas */
 #undo-btn { position: fixed; left: 12px; bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 10px); z-index: 25;
   display: flex; align-items: center; gap: 6px; max-width: calc(100vw - 80px); padding: 9px 14px; border-radius: 20px;
@@ -454,7 +443,6 @@ button.solo { padding: 6px 12px; font-size: 14px; }
     <div class="item"><span>Volver a leer la configuración</span><button id="btn-read" class="ghost">Leer</button></div>
     <div class="item"><label for="opt-autoread">Leer todo al conectar</label><input type="checkbox" id="opt-autoread" checked></div>
     <div class="item"><label for="opt-autoconn">Reconectar al abrir (si el navegador lo permite)</label><input type="checkbox" id="opt-autoconn" checked></div>
-    <div class="item"><label for="opt-rail">Barra de desplazamiento a la derecha</label><input type="checkbox" id="opt-rail" checked></div>
   </div>
   <div id="summary"></div>
   <details class="adv" id="adv">
@@ -513,7 +501,6 @@ button.solo { padding: 6px 12px; font-size: 14px; }
 
 <!-- Barra de pestañas -->
 <button id="undo-btn" hidden><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg><span>Deshacer</span></button>
-<div id="rail" hidden aria-hidden="true"><div id="rail-thumb"></div></div>
 <nav class="tabbar" aria-label="Secciones">
   <button data-tab="home" class="on"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 3.2 2.8 11a1 1 0 0 0 1.3 1.5l.9-.8V20a1 1 0 0 0 1 1h4.5v-5.5h3V21H18a1 1 0 0 0 1-1v-8.3l.9.8a1 1 0 0 0 1.3-1.5Z"/></svg>Inicio</button>
   <button data-tab="eq"><svg viewBox="0 0 24 24" fill="currentColor"><rect x="3" y="10" width="2.6" height="10" rx="1.3"/><rect x="8" y="4" width="2.6" height="16" rx="1.3"/><rect x="13" y="8" width="2.6" height="12" rx="1.3"/><rect x="18" y="13" width="2.6" height="7" rx="1.3"/></svg>EQ</button>
