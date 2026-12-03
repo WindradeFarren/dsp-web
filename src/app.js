@@ -10,6 +10,7 @@ import {
   dragCurve, finalGain, ownFromFinal, makeSnapshot, checkSnapshot,
   suggestedFilters, sameFilter, finalChannelGain, GAIN_MIN, GAIN_MAX, OFFSET_MIN, OFFSET_MAX,
 } from './eqlogic.js';
+import { parseEqText, toGraphicEq, interpLog } from './eqimport.js';
 import { pinkNoise, bandLevels, proposeCorrection, averageDb, TARGETS, MEAS_RANGE, CORR_MIN, CORR_MAX } from './autoeq.js';
 
 const $ = (id) => document.getElementById(id);
@@ -450,9 +451,13 @@ function drawEqGraph() {
   vis.forEach((bi, k) => parts.push(`<circle cx="${x(k)}" cy="${y(layer[bi])}" r="${bi === EQ.sel ? 11 : 7}" class="eq-pt${bi === EQ.sel ? ' sel' : ''}"/>`));
   svg.innerHTML = `<defs><linearGradient id="eqfill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fa2d48" stop-opacity=".35"/><stop offset="1" stop-color="#fa2d48" stop-opacity=".03"/></linearGradient></defs>${parts.join('')}`;
   const has = EQ.sel != null && vis.includes(EQ.sel);
-  const f = $('eq-sel-f'), sb = $('eq-sel');
+  const f = $('eq-sel-f'), box = $('eq-sel');
   if (f) f.textContent = has ? fmtHz(fcs[EQ.sel]) : 'Toca o arrastra un punto';
-  if (sb) { sb.hidden = !has; sb.textContent = has ? fmtDb(layer[EQ.sel]) : ''; }
+  if (box) {
+    box.hidden = !has;
+    const inp = box.querySelector('.num');
+    if (has && inp !== document.activeElement) inp.value = numText(layer[EQ.sel]);
+  }
   document.querySelectorAll('.eq-sel-row [data-needs-sel]').forEach((b) => { b.disabled = !has; });
 }
 
@@ -515,6 +520,7 @@ function setSel(v) {
 
 function renderEq() {
   renderAutoEq();
+  renderEqPresets();
   const el = $('eq');
   if (!S.wChar || !S.state.eq || !EQ.general || !eqChannels().length) { el.innerHTML = ''; return; }
   const chs = eqChannels();
@@ -533,7 +539,7 @@ function renderEq() {
     <svg id="eq-svg" viewBox="0 0 ${G.W} ${G.H}" role="img" aria-label="Curva de ecualización"></svg>
     <div class="eq-sel-row">
       <span class="freq" id="eq-sel-f"></span>
-      <button class="val" id="eq-sel" data-fine="eqband" hidden aria-label="Escribir ganancia de la banda"></button>
+      <span id="eq-sel" hidden><span class="num-field"><input class="num" data-num="eqband" inputmode="decimal" enterkeyhint="done" autocomplete="off" aria-label="Ganancia de la banda (escribir)"><span class="unit">dB</span><button class="sign" data-sign="eqband" tabindex="-1" aria-label="Cambiar signo">±</button></span></span>
       <span style="flex:1"></span>
       <button id="eq-down" data-needs-sel aria-label="Bajar 0,5 dB">−0,5</button>
       <button id="eq-up" data-needs-sel aria-label="Subir 0,5 dB">+0,5</button>
@@ -554,7 +560,6 @@ function renderEq() {
     </div>
     <p class="note">Cuerda: al arrastrar un punto, los vecinos lo siguen. Una banda: solo se mueve el punto. Toca el valor para escribirlo.</p>
     <div class="row" style="margin-top:12px">
-      ${isGen ? `<select id="eq-curve" aria-label="Curva de partida"><option value="">Curva de partida…</option>${Object.entries(STARTER_CURVES).map(([k, c]) => `<option value="${k}">${esc(c.name)}</option>`).join('')}</select>` : ''}
       <button id="eq-flat">Poner plano</button>
     </div>
     <p class="note" id="eq-status">${esc(EQ.status)}</p>
@@ -570,13 +575,6 @@ function renderEq() {
     if (!confirm(isGen ? '¿Poner plano el EQ general?' : `¿Poner plano el ajuste propio de la salida ${EQ.view + 1}?`)) return;
     eqLayer().fill(0); commitEqLayer();
   });
-  $('eq-curve')?.addEventListener('change', (e) => {
-    const c = STARTER_CURVES[e.target.value];
-    if (!c) return;
-    if (!confirm(`Se reemplazará el EQ general por "${c.name}". ¿Continuar?`)) { e.target.value = ''; return; }
-    c.gains.forEach((g, i) => { if (i < EQ.general.length) EQ.general[i] = g; });
-    commitEqLayer();
-  });
   eqPointer($('eq-svg'));
   drawEqGraph();
 }
@@ -586,12 +584,51 @@ function renderEq() {
 // ---------------------------------------------------------------------------
 // La ganancia final de cada salida en uso = propia + común. El DSP solo guarda la final;
 // la común se guarda en el navegador y la propia se deduce al leer.
-const GAIN = { offset: 0, own: {}, running: false };
+const GAIN = { offset: 0, own: {}, running: false, mode: 'add', level: null };
 const inUse = (ch) => typeOf(ch) !== 'none';
 function initGainLayer() {
   const o = lsGet('gainOffset', 0);
   GAIN.offset = Number.isFinite(o) ? o : 0;
+  GAIN.mode = lsGet('gainMode', 'add') === 'set' ? 'set' : 'add';
+  const lv = lsGet('gainLevel', null);
+  GAIN.level = Number.isFinite(lv) ? lv : null;
   deriveOwnGain();
+}
+// Modo "Igualar": todas las salidas en uso quedan con la misma ganancia.
+const usedFinals = () => (S.state.gains || []).map((g, ch) => (inUse(ch) ? g.gainDb : null)).filter((v) => v != null);
+function levelValue() {
+  const f = usedFinals();
+  if (f.length && f.every((v) => v === f[0])) return f[0];
+  return GAIN.level ?? (f.length ? round01(f.reduce((a, b) => a + b, 0) / f.length) : 0);
+}
+function setAllLevel(v) {
+  GAIN.level = v; lsSet('gainLevel', v);
+  GAIN.offset = 0; lsSet('gainOffset', 0);
+  (S.state.gains || []).forEach((_, ch) => { if (inUse(ch)) GAIN.own[ch] = v; });
+  applyGainOffset().catch((e) => log('ERR', e.message));
+}
+function setGainMode(mode) {
+  if (mode === GAIN.mode) return;
+  const f = usedFinals();
+  if (mode === 'set' && f.some((v) => v !== f[0])
+    && !confirm('En el modo "Igualar", al mover el control todas las salidas en uso quedan con la misma ganancia y se pierde la diferencia que hay ahora entre ellas.\n\nSi quieres conservarla, guarda antes en "Mis ajustes". ¿Cambiar de modo?')) return;
+  GAIN.mode = mode; lsSet('gainMode', mode);
+  renderHome();
+}
+function commonGainHtml() {
+  const add = GAIN.mode === 'add', f = usedFinals();
+  const differ = f.some((v) => v !== f[0]);
+  const note = add
+    ? 'Suma este valor a la ganancia propia de cada salida en uso: suben o bajan todas juntas y se mantiene la diferencia entre ellas.'
+    : `Pone todas las salidas en uso en este mismo valor.${differ ? ` Ahora tienen valores distintos (de ${fmtDb(Math.min(...f))} a ${fmtDb(Math.max(...f))}); al moverlo quedarán iguales.` : ''}`;
+  return `<section class="card">
+      <h3>Ajuste de todas las salidas</h3>
+      <div class="seg" role="group" aria-label="Modo" style="margin-bottom:10px">
+        <button data-gmode="add" class="${add ? 'on' : ''}">Sumar</button><button data-gmode="set" class="${add ? '' : 'on'}">Igualar</button>
+      </div>
+      ${add ? ctlHtml('offset', 'Sumar a cada una', GAIN.offset) : ctlHtml('level', 'Todas en', levelValue())}
+      <p class="note">${note}</p>
+    </section>`;
 }
 function deriveOwnGain() {
   (S.state.gains || []).forEach((g, ch) => { GAIN.own[ch] = Math.round((g.gainDb - (inUse(ch) ? GAIN.offset : 0)) * 10) / 10; });
@@ -623,7 +660,7 @@ async function applyGainOffset() {
         const t = finalChannelGain(GAIN.own[ch] ?? g.gainDb, GAIN.offset);
         if (t === g.gainDb) continue;
         const ng = { ...g, gainDb: t };
-        if (!(await sendSet(cmd.gainSet(S.proId, ch, ng), `Ganancia salida ${ch + 1}: ${fmtDb(t)} (común ${fmtDb(GAIN.offset)})`))) return;
+        if (!(await sendSet(cmd.gainSet(S.proId, ch, ng), `Ganancia salida ${ch + 1}: ${fmtDb(t)}${GAIN.offset ? ` (común ${fmtDb(GAIN.offset)})` : ''}`))) return;
         S.state.gains[ch] = ng;
         again = true;
       }
@@ -670,21 +707,23 @@ async function applySuggested(ch, ask) {
 }
 
 // ---------------------------------------------------------------------------
-// Valores ajustables: deslizadores, chips con el valor y hoja de ajuste fino
+// Valores ajustables: deslizador con lupa, número escribible y hoja de pasos
 // ---------------------------------------------------------------------------
-// Cada valor tiene una clave ('master', 'offset', 'gain:3', 'eqband') con su especificación.
+// Cada valor tiene una clave ('master', 'offset', 'level', 'gain:3', 'eqband') con su especificación.
 function ctlSpec(key) {
   const [k, arg] = key.split(':');
-  if (k === 'master') return { title: 'Volumen maestro', min: -60, max: 6, span: 12, fmt: fmtDb, get: () => S.state.master.gainDb, send: (v) => setMaster({ gainDb: v }) };
-  if (k === 'offset') return { title: 'Ajuste de todas las salidas', min: OFFSET_MIN, max: OFFSET_MAX, span: 12, fmt: fmtDb, get: () => GAIN.offset, send: setGainOffset };
+  if (k === 'master') return { title: 'Volumen maestro', min: -60, max: 6, fmt: fmtDb, get: () => S.state.master.gainDb, send: (v) => setMaster({ gainDb: v }) };
+  if (k === 'offset') return { title: 'Sumar a todas las salidas', min: OFFSET_MIN, max: OFFSET_MAX, fmt: fmtDb, get: () => GAIN.offset, send: setGainOffset };
+  if (k === 'level') return { title: 'Todas las salidas en', min: GAIN_MIN, max: GAIN_MAX, fmt: fmtDb, get: levelValue, send: setAllLevel };
   if (k === 'gain') {
     const ch = +arg;
-    return { title: `Ganancia salida ${ch + 1}`, min: GAIN_MIN, max: GAIN_MAX, span: 12, fmt: fmtDb, get: () => S.state.gains[ch].gainDb, send: (v) => setGain(ch, { gainDb: v }) };
+    return { title: `Ganancia salida ${ch + 1}`, min: GAIN_MIN, max: GAIN_MAX, fmt: fmtDb, get: () => S.state.gains[ch].gainDb, send: (v) => setGain(ch, { gainDb: v }) };
   }
   if (k === 'eqband') {
+    if (EQ.sel == null) return null;
     const [lo, hi] = eqLimits();
     return {
-      title: `EQ ${EQ.view === 'general' ? 'general' : `salida ${EQ.view + 1}`} · ${fmtHz(eqFreqs()[EQ.sel])}`, min: lo, max: hi, span: 6, fmt: fmtDb,
+      title: `EQ ${EQ.view === 'general' ? 'general' : `salida ${EQ.view + 1}`} · ${fmtHz(eqFreqs()[EQ.sel])}`, min: lo, max: hi, fmt: fmtDb,
       get: () => eqLayer()[EQ.sel],
       preview: (v) => { eqLayer()[EQ.sel] = v; drawEqGraph(); },
       send: () => commitEqLayer(),
@@ -707,121 +746,213 @@ function flush(key) {
   fn();
 }
 const round01 = (v) => Math.round(v * 10) / 10;
-
-function paint(r) {
-  const p = ((+r.value - +r.min) / (+r.max - +r.min)) * 100;
-  r.style.setProperty('--p', `${clamp(p, 0, 100)}%`);
+const numText = (v) => trimNum((+v).toFixed(1)).replace(/^-0$/, '0');
+// Valor vigente: el último elegido si aún no se envió, o el del DSP.
+function currentValue(key) {
+  const spec = ctlSpec(key);
+  return pendingSend[key] && latest[key] != null ? latest[key] : spec?.get();
 }
-function paintAll(root = document) { root.querySelectorAll('input[type=range]').forEach(paint); }
-// Muestra un valor nuevo en todos los chips y deslizadores de esa clave (sin enviarlo).
+
+// Muestra un valor nuevo en todos los deslizadores y campos de esa clave (sin enviarlo).
 function previewValue(key, v, spec) {
+  document.querySelectorAll(`.slider[data-k="${key}"]`).forEach((el) => setSliderPos(el, v));
+  document.querySelectorAll(`[data-num="${key}"]`).forEach((el) => { if (el !== document.activeElement) el.value = numText(v); });
   document.querySelectorAll(`[data-val="${key}"]`).forEach((el) => { el.textContent = spec.fmt(v); });
-  document.querySelectorAll(`input[type=range][data-k="${key}"]`).forEach((r) => { r.value = v; paint(r); });
   spec.preview?.(v);
 }
-function changeValue(key, v) {
+function changeValue(key, v, step = 0.1) {
   const spec = ctlSpec(key);
   if (!spec) return;
-  v = round01(clamp(v, spec.min, spec.max));
+  v = round01(clamp(Math.round(v / step) * step, spec.min, spec.max));
+  if (v === latest[key] && pendingSend[key]) return;
   latest[key] = v;
   previewValue(key, v, spec);
-  if (FINE.key === key) { FINE.value = v; showFineValue(v); }
+  if (FINE.key === key) { FINE.value = v; $('fine-value').textContent = spec.fmt(v); }
   schedule(key, () => spec.send(v));
 }
-const rangeHtml = (key, min, max, step, value, cls = '') =>
-  `<input type="range" data-k="${key}" min="${min}" max="${max}" step="${step}" value="${value}" class="${cls}" aria-label="${esc(ctlSpec(key)?.title || key)}">`;
-const chipHtml = (key, text, id = '') => `<button class="val" data-fine="${key}" data-val="${key}"${id ? ` id="${id}"` : ''} aria-label="Escribir valor">${text}</button>`;
 
-// Hoja de ajuste fino: deslizador grande con ventana ampliada, pasos de 0,1/1 y campo para escribir.
-const FINE = { key: null, lo: 0, hi: 0, value: 0 };
-function openFine(key, typing) {
+// Deslizador propio: muestra siempre el rango completo. Al dejar el dedo quieto medio segundo
+// aparece una lupa y el movimiento se vuelve 10 veces más fino.
+const SL_PAD = 14; // radio del círculo
+function sliderHtml(key, value, cls = '') {
+  const spec = ctlSpec(key);
+  const p = clamp((value - spec.min) / (spec.max - spec.min), 0, 1) * 100;
+  return `<div class="slider ${cls}" data-k="${key}" data-min="${spec.min}" data-max="${spec.max}" role="slider" tabindex="0"
+    aria-label="${esc(spec.title)}" aria-valuemin="${spec.min}" aria-valuemax="${spec.max}" aria-valuenow="${value}" style="--p:${p}%">
+    <div class="sl-track"><div class="sl-fill"></div></div><div class="sl-thumb"></div></div>`;
+}
+function setSliderPos(el, v) {
+  const mn = +el.dataset.min, mx = +el.dataset.max;
+  el.style.setProperty('--p', `${clamp((v - mn) / (mx - mn), 0, 1) * 100}%`);
+  el.setAttribute('aria-valuenow', v);
+}
+function numHtml(key, value) {
+  const spec = ctlSpec(key);
+  return `<span class="num-field"><input class="num" data-num="${key}" value="${numText(value)}" inputmode="decimal" enterkeyhint="done" autocomplete="off" aria-label="${esc(spec.title)} (escribir)"><span class="unit">dB</span><button class="sign" data-sign="${key}" tabindex="-1" aria-label="Cambiar signo">±</button></span>`;
+}
+const fineBtnHtml = (key) => `<button class="fine-btn" data-fine="${key}">Ajuste fino</button>`;
+// Fila estándar: título, número y botón de pasos arriba; deslizador debajo.
+const ctlHtml = (key, label, value) => `<div class="ctl"><div class="ctl-top"><span class="ctl-label">${label}</span>${numHtml(key, value)}${fineBtnHtml(key)}</div>${sliderHtml(key, value)}</div>`;
+
+const SL = { d: null };
+function loupeShow(d, x) {
+  const lp = $('loupe'), v = currentValue(d.key);
+  lp.hidden = false;
+  lp.classList.toggle('fine', d.fine);
+  $('loupe-val').textContent = d.spec.fmt(v);
+  $('loupe-ruler').style.backgroundPositionX = `${80 - v * 80}px, ${80 - v * 80}px`;
+  const r = d.el.isConnected ? d.el.getBoundingClientRect() : d.r;
+  lp.style.left = `${clamp(x, 70, window.innerWidth - 70)}px`;
+  lp.style.top = `${r.top - 12}px`;
+}
+function sliderDown(e) {
+  const el = e.target.closest('.slider[data-k]');
+  if (!el || e.button > 0) return;
+  const key = el.dataset.k, spec = ctlSpec(key);
+  if (!spec) return;
+  const r = el.getBoundingClientRect(), w = r.width - 2 * SL_PAD, span = spec.max - spec.min;
+  const cur = currentValue(key);
+  const thumbX = r.left + SL_PAD + clamp((cur - spec.min) / span, 0, 1) * w;
+  const onThumb = Math.abs(e.clientX - thumbX) < 26;
+  const d = SL.d = { el, key, spec, id: e.pointerId, r, w, span, fine: false, grab: onThumb ? e.clientX - thumbX : 0, x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, timer: null };
+  d.valAt = (x) => spec.min + clamp((x - d.grab - r.left - SL_PAD) / w, 0, 1) * span;
+  el.setPointerCapture?.(e.pointerId);
+  el.focus({ preventScroll: true });
+  if (!onThumb) changeValue(key, d.valAt(e.clientX), 0.5);
+  armHold(d);
+  loupeShow(d, e.clientX);
+  e.preventDefault();
+}
+function armHold(d) {
+  clearTimeout(d.timer);
+  d.timer = setTimeout(() => {
+    if (SL.d !== d) return;
+    d.fine = true; d.ax = d.x; d.av = currentValue(d.key);
+    navigator.vibrate?.(10);
+    loupeShow(d, d.x);
+  }, 450);
+}
+function sliderMove(e) {
+  const d = SL.d;
+  if (!d || e.pointerId !== d.id) return;
+  d.x = e.clientX;
+  let v;
+  if (d.fine) v = d.av + ((e.clientX - d.ax) / d.w) * d.span / 10;
+  else {
+    if (Math.hypot(e.clientX - d.sx, e.clientY - d.sy) > 6) { d.sx = e.clientX; d.sy = e.clientY; armHold(d); }
+    v = d.valAt(e.clientX);
+  }
+  changeValue(d.key, v, d.fine ? 0.1 : 0.5);
+  loupeShow(d, e.clientX);
+}
+function sliderUp(e) {
+  const d = SL.d;
+  if (!d || e.pointerId !== d.id) return;
+  clearTimeout(d.timer);
+  SL.d = null;
+  $('loupe').hidden = true;
+  flush(d.key);
+}
+
+// Número escribible
+function parseNum(t) {
+  const s = String(t).trim().replace(',', '.').replace(/\s|dB/gi, '').replace(/^[−–]/, '-');
+  return s ? parseFloat(s) : NaN;
+}
+function commitNum(el) {
+  const key = el.dataset.num, spec = ctlSpec(key);
+  if (!spec) return;
+  const v = parseNum(el.value);
+  if (!Number.isFinite(v)) { el.value = numText(currentValue(key)); return; }
+  changeValue(key, v);
+  flush(key);
+  el.value = numText(round01(clamp(v, spec.min, spec.max)));
+}
+function toggleSign(input) {
+  const t = input.value.trim();
+  input.value = t.startsWith('-') || t.startsWith('−') ? t.slice(1) : `-${t}`;
+}
+
+// Hoja de pasos (opcional): pasos de 0,1 y 1, deslizador grande y OK.
+const FINE = { key: null, value: 0, orig: 0 };
+function openFine(key) {
   const spec = ctlSpec(key);
   if (!spec) return;
   FINE.key = key;
-  FINE.value = pendingSend[key] && latest[key] != null ? latest[key] : spec.get(); // un envío pendiente manda
+  FINE.value = FINE.orig = currentValue(key);
   $('fine-title').textContent = spec.title;
-  setFineWindow(FINE.value, spec);
-  showFineValue(FINE.value);
+  $('fine-value').textContent = spec.fmt(FINE.value);
+  $('fine-slider').innerHTML = sliderHtml(key, FINE.value, 'big');
+  $('fine-lo').textContent = spec.fmt(spec.min); $('fine-hi').textContent = spec.fmt(spec.max);
+  const n = $('fine-num');
+  n.value = ''; n.placeholder = numText(FINE.value);
   $('fine').hidden = false;
   document.body.classList.add('sheet-open');
-  const n = $('fine-num');
-  n.value = ''; n.placeholder = trimNum(FINE.value.toFixed(1));
-  if (typing) setTimeout(() => n.focus(), 50);
-}
-function setFineWindow(v, spec) {
-  const span = Math.min(spec.span, spec.max - spec.min);
-  FINE.lo = clamp(v - span / 2, spec.min, spec.max - span);
-  FINE.hi = FINE.lo + span;
-  const r = $('fine-range');
-  r.min = FINE.lo; r.max = FINE.hi; r.step = 0.1; r.value = v;
-  $('fine-lo').textContent = spec.fmt(FINE.lo); $('fine-hi').textContent = spec.fmt(FINE.hi);
-  paint(r);
-}
-function showFineValue(v) {
-  const spec = ctlSpec(FINE.key);
-  $('fine-value').textContent = spec.fmt(v);
-  const r = $('fine-range');
-  if (v < FINE.lo || v > FINE.hi) setFineWindow(v, spec);
-  else { r.value = v; paint(r); }
 }
 function closeFine() {
   if (!FINE.key) return;
   const key = FINE.key;
   FINE.key = null;
   $('fine').hidden = true;
+  $('fine-slider').innerHTML = '';
   document.body.classList.remove('sheet-open');
   $('fine-num').blur();
   flush(key);
 }
 function applyFineText() {
-  const spec = ctlSpec(FINE.key);
-  const t = $('fine-num').value.trim().replace(',', '.').replace(/\s|dB/gi, '').replace(/^−/, '-');
-  if (!t) return;
-  const v = parseFloat(t);
-  if (!Number.isFinite(v)) { $('fine-num').value = ''; return; }
-  changeValue(FINE.key, v);
+  const v = parseNum($('fine-num').value);
   $('fine-num').value = '';
-  $('fine-num').placeholder = trimNum(round01(clamp(v, spec.min, spec.max)).toFixed(1));
+  if (Number.isFinite(v)) changeValue(FINE.key, v);
+}
+function fineOk() { if (FINE.key) { applyFineText(); closeFine(); } }
+function fineCancel() {
+  if (!FINE.key) return;
+  if (FINE.value !== FINE.orig) changeValue(FINE.key, FINE.orig);
+  closeFine();
 }
 
 function bindControls() {
-  // Deslizadores normales (delegado: sirve para los que se crean al redibujar).
-  document.addEventListener('input', (e) => {
-    const r = e.target;
-    if (r.type !== 'range') return;
-    paint(r);
-    if (r.id === 'fine-range') { changeValue(FINE.key, +r.value); return; }
-    if (!r.dataset.k) return;
-    if (FINE.key) { r.value = ctlSpec(r.dataset.k).get(); paint(r); return; } // la hoja manda mientras está abierta
-    changeValue(r.dataset.k, +r.value);
+  document.addEventListener('pointerdown', sliderDown);
+  document.addEventListener('pointermove', sliderMove);
+  document.addEventListener('pointerup', sliderUp);
+  document.addEventListener('pointercancel', sliderUp);
+  document.addEventListener('keydown', (e) => {
+    const el = e.target.closest?.('.slider[data-k]');
+    if (!el) return;
+    const dir = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 }[e.key];
+    if (!dir) return;
+    e.preventDefault();
+    const step = e.shiftKey ? 0.1 : 0.5;
+    changeValue(el.dataset.k, currentValue(el.dataset.k) + dir * step, step);
   });
-  // Recentra la ventana del deslizador grande al soltarlo cerca de un extremo.
-  $('fine-range').addEventListener('change', (e) => {
-    const v = +e.target.value, w = FINE.hi - FINE.lo;
-    if (v - FINE.lo < w * 0.1 || FINE.hi - v < w * 0.1) setFineWindow(v, ctlSpec(FINE.key));
-  });
-  // Tocar un valor: escribirlo.
+  // Números
+  document.addEventListener('focusin', (e) => { if (e.target.matches?.('.num')) setTimeout(() => e.target.select(), 0); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches?.('.num')) e.target.blur(); });
+  document.addEventListener('change', (e) => { if (e.target.matches?.('.num')) commitNum(e.target); });
+  // ± sin quitar el foco del campo (en iPhone el teclado decimal no tiene signo menos)
+  const sign = (e) => {
+    const b = e.target.closest?.('[data-sign]');
+    if (!b) return;
+    e.preventDefault();
+    const input = b.parentElement.querySelector('.num');
+    toggleSign(input);
+    if (document.activeElement !== input) commitNum(input);
+  };
+  document.addEventListener('touchstart', sign, { passive: false });
+  document.addEventListener('mousedown', sign);
+  // Botón "Ajuste fino": abre la hoja de pasos
   document.addEventListener('click', (e) => {
     const b = e.target.closest('[data-fine]');
-    if (b && !b.disabled) openFine(b.dataset.fine, true);
+    if (b && !b.disabled) openFine(b.dataset.fine);
   });
-  // Mantener pulsado un deslizador: abrir el ajuste fino.
-  let hold = null;
-  document.addEventListener('pointerdown', (e) => {
-    const r = e.target;
-    if (r.type !== 'range' || !r.dataset.k) return;
-    hold = { x: e.clientX, y: e.clientY, t: setTimeout(() => { hold = null; navigator.vibrate?.(10); openFine(r.dataset.k, false); }, 500) };
-  });
-  document.addEventListener('pointermove', (e) => { if (hold && Math.hypot(e.clientX - hold.x, e.clientY - hold.y) > 10) { clearTimeout(hold.t); hold = null; } });
-  for (const ev of ['pointerup', 'pointercancel']) document.addEventListener(ev, () => { if (hold) { clearTimeout(hold.t); hold = null; } });
   // Hoja
-  $('fine-done').addEventListener('click', () => { applyFineText(); closeFine(); });
-  $('fine').addEventListener('click', (e) => { if (e.target.id === 'fine') closeFine(); });
-  $('fine-apply').addEventListener('click', applyFineText);
-  $('fine-num').addEventListener('keydown', (e) => { if (e.key === 'Enter') { applyFineText(); closeFine(); } });
+  $('fine-ok').addEventListener('click', fineOk);
+  $('fine-cancel').addEventListener('click', fineCancel);
+  $('fine').addEventListener('click', (e) => { if (e.target.id === 'fine') fineOk(); });
+  $('fine-num').addEventListener('keydown', (e) => { if (e.key === 'Enter') fineOk(); });
   $('fine-sign').addEventListener('click', () => {
     const n = $('fine-num');
-    if (n.value.trim()) n.value = n.value.trim().startsWith('-') ? n.value.trim().slice(1) : `-${n.value.trim()}`;
+    if (n.value.trim()) toggleSign(n);
     else changeValue(FINE.key, -FINE.value);
   });
   document.querySelectorAll('.fine-steps button').forEach((b) => b.addEventListener('click', () => {
@@ -838,7 +969,6 @@ function showTab(name) {
   window.scrollTo(0, 0);
   try { localStorage.setItem('dsp-web:tab', name); } catch { /* sin almacenamiento */ }
   if (name === 'eq') drawEqGraph();
-  paintAll();
 }
 
 // ---------------------------------------------------------------------------
@@ -873,8 +1003,28 @@ function updateHero() {
   $('hero-sub').textContent = bits.join(' · ') || 'Car Music';
 }
 
+// Si estás escribiendo en un campo de esa sección, el redibujo espera a que salgas de él
+// (si no, el teclado se cerraría a mitad del número).
+const deferred = new Set();
+function editingIn(el) {
+  const a = document.activeElement;
+  return !!(el && a && el.contains(a) && a.matches('input:not([type=checkbox]):not([type=file]), textarea, select'));
+}
+function deferRender(el, fn) {
+  if (!editingIn(el)) return false;
+  deferred.add(fn);
+  return true;
+}
+document.addEventListener('focusout', () => setTimeout(() => {
+  for (const fn of [...deferred]) {
+    deferred.delete(fn);
+    fn();
+  }
+}, 0));
+
 function renderHome() {
   updateHero();
+  if (deferRender($('home'), renderHome)) return;
   const el = $('home'), st = S.state;
   if (!S.wChar || !st.master) {
     el.innerHTML = S.wChar ? '' : '<p class="muted" style="margin:4px 2px">Enciende el DSP, acércate y pulsa <b>Conectar</b>. Cierra la app original si está conectada.</p>';
@@ -893,18 +1043,15 @@ function renderHome() {
   }
   parts.push(`<div class="section-title">Volumen</div>
     <section class="card">
-      <div class="slider-row">${ICON.low}${rangeHtml('master', -60, 6, 0.5, m.gainDb, 'accent')}${ICON.high}</div>
-      <div class="row" style="justify-content:space-between;margin-top:8px">
-        ${chipHtml('master', fmtDb(m.gainDb), 'vol-val')}
+      <div class="slider-row">${ICON.low}${sliderHtml('master', m.gainDb, 'accent')}${ICON.high}</div>
+      <div class="row" style="margin-top:10px">
+        ${numHtml('master', m.gainDb)}${fineBtnHtml('master')}
+        <span style="flex:1"></span>
         <button id="btn-mute"${m.mute ? ' class="primary"' : ''}>${ICON.mute} ${m.mute ? 'Silenciado' : 'Silenciar'}</button>
       </div>
-      <p class="note">Mantén pulsado el deslizador para ajustarlo con precisión, o toca el valor para escribirlo.</p>
+      <p class="note">Deja el dedo quieto sobre el deslizador para que aparezca la lupa y el ajuste sea más fino. Toca el número para escribirlo.</p>
     </section>
-    <section class="card">
-      <h3>Ajuste de todas las salidas</h3>
-      <div class="gain-line">${rangeHtml('offset', OFFSET_MIN, OFFSET_MAX, 0.5, GAIN.offset)}${chipHtml('offset', fmtDb(GAIN.offset))}</div>
-      <p class="note">Suma esta ganancia a cada salida en uso, sin tocar el volumen maestro ni el equilibrio entre ellas.</p>
-    </section>`);
+    ${commonGainHtml()}`);
   if (EQ.general) {
     parts.push(`<div class="section-title">Ecualizador <button class="linkbtn" data-go="eq">Editar</button></div>
       <section class="card" data-go="eq" style="cursor:pointer">${miniEqSvg(EQ.general)}
@@ -921,14 +1068,15 @@ function renderHome() {
   parts.push(`<div class="section-title">Mis ajustes <button class="linkbtn" data-go="set">Ver todo</button></div><div class="shelf">${tiles}</div>`);
   el.innerHTML = parts.join('');
   $('btn-mute').addEventListener('click', () => setMaster({ mute: !S.state.master.mute }));
+  el.querySelectorAll('[data-gmode]').forEach((b) => b.addEventListener('click', () => setGainMode(b.dataset.gmode)));
   $('btn-protect')?.addEventListener('click', () => protectTweeters().catch((e) => log('ERR', e.message)));
   el.querySelectorAll('[data-tile-load]').forEach((b) => b.addEventListener('click', () => applySnapshot(lsGet(`slot${b.dataset.tileLoad}`, null)).catch((e) => log('ERR', e.message))));
   el.querySelectorAll('[data-tile-save]').forEach((b) => b.addEventListener('click', () => saveSlot(+b.dataset.tileSave)));
-  paintAll(el);
 }
 
 function renderControl() {
   const el = $('control'), st = S.state;
+  if (deferRender(el, renderControl)) return;
   if (!S.wChar || !st.master) { el.innerHTML = '<p class="muted">Conecta el DSP para ver sus salidas.</p>'; return; }
   const typeOpts = (sel) => XOVER_TYPES.map((t, i) => `<option value="${i}"${i === sel ? ' selected' : ''}>${esc(t.replace(' dB/oct', ''))}</option>`).join('');
   const xoBlock = (kind, ch) => {
@@ -948,7 +1096,7 @@ function renderControl() {
       <div style="min-width:0"><b>Salida ${i + 1}</b><span class="muted">${esc(t === 'none' ? 'Sin usar' : where || SPEAKER_TYPES[t].name)}</span></div>${typeSel}</div>`;
     if (t === 'none') return `<div class="out-card">${head}</div>`;
     const ownNote = g && GAIN.offset ? `<p class="note">Propia ${fmtDb(GAIN.own[i] ?? g.gainDb)} + común ${fmtDb(GAIN.offset)}</p>` : '';
-    const gain = g ? `<div class="kv"><span>Ganancia</span><div class="gain-line">${rangeHtml(`gain:${i}`, GAIN_MIN, GAIN_MAX, 0.5, g.gainDb)}${chipHtml(`gain:${i}`, fmtDb(g.gainDb), `gain-val-${i}`)}</div></div>${ownNote}
+    const gain = g ? `${ctlHtml(`gain:${i}`, 'Ganancia', g.gainDb)}${ownNote}
       <div class="toggles"><label><input type="checkbox" class="ch-mute" data-ch="${i}"${g.mute ? ' checked' : ''}> Silenciar</label>
       <label><input type="checkbox" class="ch-phase" data-ch="${i}"${g.phase180 ? ' checked' : ''}> Invertir fase</label></div>` : '';
     const p = pendingSuggestion(i), sug = p?.sug;
@@ -963,9 +1111,137 @@ function renderControl() {
   el.querySelectorAll('.ch-phase').forEach((x) => x.addEventListener('change', (e) => setGain(+e.target.dataset.ch, { phase180: e.target.checked })));
   el.querySelectorAll('[data-sugg]').forEach((b) => b.addEventListener('click', () => applySuggested(+b.dataset.sugg, false).catch((e) => log('ERR', e.message))));
   el.querySelectorAll('.xo[data-xo] input, .xo[data-xo] select').forEach((x) => x.addEventListener('change', (e) => onXoverChange(e).catch((er) => log('ERR', er.message))));
-  paintAll(el);
 }
 function renderUI() { renderHome(); renderControl(); renderPresets(); }
+
+// ---------------------------------------------------------------------------
+// Mis ecualizaciones: curvas del EQ general guardadas con nombre (sin límite)
+// ---------------------------------------------------------------------------
+const EQP = { open: null, paste: false };
+function eqPresets() { const l = lsGet('eqPresets', []); return Array.isArray(l) ? l.filter((p) => p && p.name && Array.isArray(p.gains)) : []; }
+function setEqPresets(l) { if (!lsSet('eqPresets', l)) alert('No se pudo guardar: el navegador no tiene espacio o lo bloquea.'); }
+// Ganancias de un preset en las bandas de este DSP (si se guardó con otras frecuencias, se interpola).
+function presetGains(p) {
+  const fcs = autoFcs();
+  if (!Array.isArray(p.fcs) || p.fcs.length !== p.gains.length || p.fcs.every((f, i) => f === fcs[i])) return fcs.map((_, i) => +p.gains[i] || 0);
+  const pts = p.fcs.map((f, i) => [f, +p.gains[i] || 0]);
+  return fcs.map((f) => round01(interpLog(pts, f)));
+}
+const sameCurve = (a, b) => a.length === b.length && a.every((g, i) => Math.abs(g - b[i]) < 0.05);
+function askName(def, list, skip) {
+  for (;;) {
+    const name = prompt('Nombre de la ecualización:', def)?.trim();
+    if (!name) return null;
+    const i = list.findIndex((p, k) => k !== skip && p.name.toLowerCase() === name.toLowerCase());
+    if (i < 0) return { name, replace: -1 };
+    if (confirm(`Ya existe "${list[i].name}". ¿Reemplazarla?`)) return { name, replace: i };
+    def = name;
+  }
+}
+function eqPresetSave() {
+  const list = eqPresets();
+  const r = askName('', list);
+  if (!r) return;
+  const p = { name: r.name, fcs: autoFcs(), gains: EQ.general.slice(), date: Date.now() };
+  if (r.replace >= 0) list[r.replace] = p; else list.push(p);
+  setEqPresets(list);
+  log('OK', `Ecualización "${r.name}" guardada.`);
+  renderEqPresets();
+}
+function eqPresetLoad(name, gains) {
+  if (!confirm(`¿Poner "${name}" en el EQ general? Se reemplaza la curva general actual (los ajustes propios de cada salida no cambian).`)) return;
+  gains.forEach((g, i) => { if (i < EQ.general.length) EQ.general[i] = round01(clamp(g, -GENERAL_LIMIT, GENERAL_LIMIT)); });
+  lsSet('general', EQ.general);
+  queueEqSync(eqChannels());
+  EQ.view = 'general'; EQ.sel = null;
+  log('OK', `Ecualización "${name}" cargada en el EQ general.`);
+  renderEq(); renderHome();
+}
+function eqPresetExport(p) {
+  const text = toGraphicEq(autoFcs(), presetGains(p));
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
+  a.download = `${p.name.replace(/[^\w\- áéíóúñÁÉÍÓÚÑ]+/g, '_')}.txt`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  navigator.clipboard?.writeText(text).then(() => log('OK', `"${p.name}" exportada y copiada al portapapeles (formato GraphicEQ).`), () => log('OK', `"${p.name}" exportada (formato GraphicEQ).`));
+}
+function eqPresetImport(text, defName) {
+  let r;
+  try { r = parseEqText(text, autoFcs(), GENERAL_LIMIT); } catch (e) { alert(`No se pudo importar: ${e.message}`); log('WARN', `Importar ecualización: ${e.message}`); return; }
+  const list = eqPresets();
+  const n = askName(defName || 'Importada', list);
+  if (!n) return;
+  const p = { name: n.name, fcs: autoFcs(), gains: r.gains, date: Date.now() };
+  if (n.replace >= 0) list[n.replace] = p; else list.push(p);
+  setEqPresets(list);
+  log('OK', `Ecualización "${n.name}" importada (${r.kind}).${r.notes.length ? ` ${r.notes.join(' ')}` : ''}`);
+  EQP.paste = false;
+  renderEqPresets();
+  if (confirm(`"${n.name}" importada (${r.kind}).${r.notes.length ? `\n\n${r.notes.join('\n')}` : ''}\n\n¿Ponerla ahora en el EQ general?`)) eqPresetLoad(n.name, r.gains);
+}
+
+function renderEqPresets() {
+  const el = $('eqpresets');
+  if (!el || deferRender(el, renderEqPresets)) return;
+  if (!S.wChar || !S.state.eq || !EQ.general || !eqChannels().length) { el.innerHTML = ''; return; }
+  const list = eqPresets();
+  const row = (name, gains, sub, idx, builtin) => {
+    const cur = sameCurve(gains, EQ.general);
+    return `<div class="eqp${cur ? ' cur' : ''}">
+      <button class="eqp-main" ${builtin ? `data-eqp-builtin="${builtin}"` : `data-eqp-load="${idx}"`} aria-label="Cargar ${esc(name)}">
+        <div class="eqp-art">${miniEqSvg(gains)}</div>
+        <div class="eqp-txt"><b>${esc(name)}</b><small>${cur ? '● En uso · ' : ''}${esc(sub)}</small></div>
+      </button>
+      ${builtin ? '' : `<button class="eqp-more" data-eqp-more="${idx}" aria-label="Más opciones de ${esc(name)}">•••</button>`}
+      ${!builtin && EQP.open === idx ? `<div class="eqp-actions"><button data-eqp-ren="${idx}">Renombrar</button><button data-eqp-exp="${idx}">Exportar</button><button data-eqp-del="${idx}" class="danger">Eliminar</button></div>` : ''}
+    </div>`;
+  };
+  const mine = list.map((p, i) => row(p.name, presetGains(p), new Date(p.date || 0).toLocaleDateString('es'), i)).join('');
+  const builtins = Object.entries(STARTER_CURVES).map(([k, c]) => row(c.name, c.gains, 'Incluida', null, k)).join('');
+  el.innerHTML = `
+  <div class="section-title">Mis ecualizaciones</div>
+  <section class="card">
+    <p class="note" style="margin-top:0">Guarda la curva del EQ general con un nombre; toca una para ponerla. Se puede importar desde Equalizer APO, REW, AutoEq o Wavelet (texto con "Filter…" o "GraphicEQ:") y desde CSV.</p>
+    <div class="row" style="margin:10px 0 4px">
+      <button id="eqp-save" class="primary">Guardar la actual…</button>
+      <label class="filebtn"><input type="file" id="eqp-file" accept=".txt,.csv,.json,text/plain,text/csv,application/json"><span>Importar archivo…</span></label>
+      <button id="eqp-paste">Pegar texto…</button>
+    </div>
+    ${EQP.paste ? `<textarea id="eqp-text" rows="4" style="width:100%;margin-top:6px;font:12px ui-monospace,monospace" placeholder="Pega aquí el texto (Filter 1: ON PK Fc … o GraphicEQ: …)"></textarea>
+      <div class="row"><button id="eqp-text-go" class="primary">Importar texto</button><button id="eqp-text-cancel">Cancelar</button></div>` : ''}
+    <div class="eqp-list">${mine || '<p class="muted" style="margin:8px 2px">Todavía no guardaste ninguna.</p>'}</div>
+    <h3 style="margin-top:14px">Curvas incluidas</h3>
+    <div class="eqp-list">${builtins}</div>
+  </section>`;
+  $('eqp-save').addEventListener('click', eqPresetSave);
+  $('eqp-file').addEventListener('change', async (e) => {
+    const f = e.target.files[0];
+    e.target.value = '';
+    if (f) eqPresetImport(await f.text(), f.name.replace(/\.[^.]+$/, ''));
+  });
+  $('eqp-paste').addEventListener('click', () => { EQP.paste = true; renderEqPresets(); $('eqp-text').focus(); });
+  $('eqp-text-go')?.addEventListener('click', () => eqPresetImport($('eqp-text').value, ''));
+  $('eqp-text-cancel')?.addEventListener('click', () => { EQP.paste = false; renderEqPresets(); });
+  el.querySelectorAll('[data-eqp-load]').forEach((b) => b.addEventListener('click', () => { const p = eqPresets()[+b.dataset.eqpLoad]; if (p) eqPresetLoad(p.name, presetGains(p)); }));
+  el.querySelectorAll('[data-eqp-builtin]').forEach((b) => b.addEventListener('click', () => { const c = STARTER_CURVES[b.dataset.eqpBuiltin]; eqPresetLoad(c.name, c.gains); }));
+  el.querySelectorAll('[data-eqp-more]').forEach((b) => b.addEventListener('click', () => { const i = +b.dataset.eqpMore; EQP.open = EQP.open === i ? null : i; renderEqPresets(); }));
+  el.querySelectorAll('[data-eqp-ren]').forEach((b) => b.addEventListener('click', () => {
+    const l = eqPresets(), i = +b.dataset.eqpRen, r = askName(l[i].name, l, i);
+    if (!r) return;
+    l[i].name = r.name;
+    if (r.replace >= 0) l.splice(r.replace, 1);
+    setEqPresets(l); EQP.open = null; renderEqPresets();
+  }));
+  el.querySelectorAll('[data-eqp-exp]').forEach((b) => b.addEventListener('click', () => eqPresetExport(eqPresets()[+b.dataset.eqpExp])));
+  el.querySelectorAll('[data-eqp-del]').forEach((b) => b.addEventListener('click', () => {
+    const l = eqPresets(), i = +b.dataset.eqpDel;
+    if (!confirm(`¿Eliminar "${l[i].name}"?`)) return;
+    l.splice(i, 1); setEqPresets(l); EQP.open = null;
+    log('OK', 'Ecualización eliminada.');
+    renderEqPresets();
+  }));
+}
 
 // ---------------------------------------------------------------------------
 // Ecualización automática con el micrófono del teléfono

@@ -111,29 +111,52 @@ const mock = () => {
   await page.waitForFunction(() => document.querySelector('#log').textContent.includes('Lectura completa'), null, { timeout: 60000 });
   page.on('dialog', (d) => d.accept());
   const tab = (t) => page.click(`.tabbar [data-tab="${t}"]`);
+  // Escribe en el número de un control (aunque su pestaña esté oculta) y lo confirma
+  const typeNum = (key, text) => page.$eval(`[data-num="${key}"]`, (el, t) => { el.value = t; el.dispatchEvent(new Event('change', { bubbles: true })); }, text);
+  const sliderVal = (key) => page.$eval(`.slider[data-k="${key}"]`, (el) => el.getAttribute('aria-valuenow'));
+  const logHas = (t, timeout = 15000) => page.waitForFunction((x) => document.querySelector('#log').textContent.includes(x), t, { timeout });
   await tab('set'); await page.click('#adv > summary');
   await page.click('#btn-wtest');
   await page.waitForFunction(() => document.querySelector('#log').textContent.includes('la escritura funciona'), null, { timeout: 15000 });
   console.log('Prueba de escritura segura: OK');
   // Control: volumen maestro con el deslizador
   await tab('home');
-  await page.$eval('[data-k="master"]', (el) => { el.value = '-30'; el.dispatchEvent(new Event('input', { bubbles: true })); });
-  await page.waitForFunction(() => document.querySelector('#log').textContent.includes('Volumen maestro -30 dB: aplicado'), null, { timeout: 15000 });
-  // Proteger agudos (salidas 3-8 del simulador son agudos sin paso alto)
-  // Escribir un valor: tocar el chip del volumen, escribir -12,5 y Enter
-  await page.waitForFunction(() => document.querySelector('#log').textContent.includes('Volumen maestro -30 dB: aplicado'));
-  await page.click('#vol-val');
-  await page.fill('#fine-num', '-12,5');
-  await page.press('#fine-num', 'Enter');
-  await page.waitForFunction(() => document.querySelector('#log').textContent.includes('Volumen maestro -12.5 dB: aplicado'), null, { timeout: 15000 });
-  if (!(await page.$eval('#fine', (el) => el.hidden))) errors.push('La hoja de ajuste fino no se cerró');
-  // Mantener pulsado el deslizador abre la hoja de ajuste fino
-  const vb = await page.$eval('[data-k="master"]', (el) => { const r = el.getBoundingClientRect(); const p = (el.value - el.min) / (el.max - el.min); return { x: r.x + 12 + (r.width - 24) * p, y: r.y + r.height / 2 }; });
-  await page.mouse.move(vb.x, vb.y); await page.mouse.down(); await page.waitForTimeout(700); await page.mouse.up();
-  if (await page.$eval('#fine', (el) => el.hidden)) errors.push('Mantener pulsado no abrió la hoja');
+  // Escribir el número junto al deslizador (con coma decimal)
+  await page.fill('[data-num="master"]', '-30');
+  await page.press('[data-num="master"]', 'Enter');
+  await logHas('Volumen maestro -30 dB: aplicado');
+  if ((await sliderVal('master')) !== '-30') errors.push('El deslizador no siguió al número escrito');
+  // Deslizador: tocar el círculo y dejar el dedo quieto -> lupa de ajuste fino; mover 60 px cambia poco
+  const thumb = await page.$eval('.slider[data-k="master"] .sl-thumb', (el) => { const r = el.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
+  await page.mouse.move(thumb.x, thumb.y); await page.mouse.down();
+  await page.waitForTimeout(700);
+  const fineOn = await page.$eval('#loupe', (el) => !el.hidden && el.classList.contains('fine'));
+  await page.mouse.move(thumb.x + 60, thumb.y, { steps: 6 });
+  const inLoupe = await page.$eval('#loupe-val', (el) => el.textContent);
+  await page.mouse.up();
+  const fineV = +(await sliderVal('master'));
+  console.log('Lupa de ajuste fino:', fineOn, inLoupe, '->', fineV);
+  if (!fineOn || !(fineV > -30 && fineV < -27) || !(await page.$eval('#loupe', (el) => el.hidden))) errors.push('La lupa de ajuste fino no funcionó');
+  await logHas(`Volumen maestro ${fineV} dB: aplicado`);
+  // Arrastre normal (sin pausa): cubre todo el rango
+  const tr = await page.$eval('.slider[data-k="master"]', (el) => { const r = el.getBoundingClientRect(); return { x: r.x, y: r.y + r.height / 2, w: r.width }; });
+  await page.mouse.move(tr.x + 14 + (tr.w - 28) * ((fineV + 60) / 66), tr.y); await page.mouse.down();
+  await page.mouse.move(tr.x + tr.w - 2, tr.y, { steps: 4 }); await page.mouse.up();
+  if ((await sliderVal('master')) !== '6') errors.push('El arrastre normal no llega al máximo');
+  await logHas('Volumen maestro +6 dB: aplicado');
+  // Hoja de pasos opcional: +1 y OK grande guarda y cierra; Cancelar deshace
+  await typeNum('master', '-12,5');
+  await logHas('Volumen maestro -12.5 dB: aplicado');
+  await page.click('[data-fine="master"]');
   await page.click('[data-step="10"]');
-  await page.click('#fine-done');
-  await page.waitForFunction(() => document.querySelector('#log').textContent.includes('Volumen maestro -11.5 dB: aplicado'), null, { timeout: 15000 });
+  await page.click('#fine-ok');
+  await logHas('Volumen maestro -11.5 dB: aplicado');
+  if (!(await page.$eval('#fine', (el) => el.hidden))) errors.push('El OK no cerró la hoja');
+  await page.click('[data-fine="master"]');
+  await page.click('[data-step="-10"]');
+  await page.click('#fine-cancel');
+  await page.waitForTimeout(800);
+  if ((await sliderVal('master')) !== '-11.5') errors.push('Cancelar no deshizo el cambio');
   await page.click('#btn-protect');
   await page.waitForFunction(() => document.querySelector('#log').textContent.includes('Verificado: paso alto activo'), null, { timeout: 30000 });
   // Cambio manual del paso bajo de la salida 9
@@ -147,7 +170,7 @@ const mock = () => {
   await page.click('#btn-read');
   await page.waitForFunction(() => (document.querySelector('#log').textContent.match(/Lectura completa/g) || []).length >= 2, null, { timeout: 60000 });
   const ctl = await page.evaluate(() => ({
-    vol: document.querySelector('[data-k="master"]').value,
+    vol: document.querySelector('.slider[data-k="master"]').getAttribute('aria-valuenow'),
     lpf9: document.querySelector('[data-xo="lpf"][data-ch="8"] .xo-fc').value,
     hpf3: document.querySelector('[data-xo="hpf"][data-ch="2"] .xo-fc').value,
     hpf1on: document.querySelector('[data-xo="hpf"][data-ch="0"] .xo-on').checked,
@@ -165,7 +188,7 @@ const mock = () => {
   await page.waitForFunction(() => document.querySelector('#eq-status')?.textContent.includes('Todo enviado'), null, { timeout: 60000 });
   const eqRes = await page.evaluate(() => {
     const g = (ch, i) => { const b = window.__mock.eq[ch][i]; return ((b[2] | (b[3] << 8)) << 16 >> 16) / 100; };
-    return { sel: document.querySelector('#eq-sel').textContent, out1k: g(2, 17), out1kNb: g(2, 16), tw1k: g(0, 17), tw5k: g(0, 24),
+    return { sel: document.querySelector('#eq-sel .num').value, out1k: g(2, 17), out1kNb: g(2, 16), tw1k: g(0, 17), tw5k: g(0, 24),
       multi: window.__mock.sets.filter((x) => x === 'EQ_MULTI_SET').length, single: window.__mock.sets.filter((x) => x === 'EQ_SET').length,
       verified: document.querySelector('#log').textContent.includes('El envío de EQ completo funciona') };
   });
@@ -193,7 +216,7 @@ const mock = () => {
   console.log('Puntos visibles en la vista del tweeter:', pts);
   if (pts !== 11) errors.push('La vista del tweeter debería mostrar 11 bandas (2k-20k)');
   // --- Ganancia por salida ---
-  await page.$eval('[data-k="gain:4"]', (el) => { el.value = '-4.5'; el.dispatchEvent(new Event('input', { bubbles: true })); });
+  await typeNum('gain:4', '-4.5');
   await page.waitForFunction(() => document.querySelector('#log').textContent.includes('Ganancia salida 5: -4.5 dB: aplicado'), null, { timeout: 15000 });
   // --- Preset: guardar en el espacio 1, cambiar algo, cargar y comprobar que vuelve ---
   page.removeAllListeners('dialog');
@@ -201,22 +224,48 @@ const mock = () => {
   await tab('set');
   await page.click('[data-save="0"]');
   await page.waitForFunction(() => document.querySelector('#log').textContent.includes('Guardado "Prueba"'), null, { timeout: 5000 });
-  await page.$eval('[data-k="gain:4"]', (el) => { el.value = '-10'; el.dispatchEvent(new Event('input', { bubbles: true })); });
+  await typeNum('gain:4', '-10');
   await page.waitForFunction(() => document.querySelector('#log').textContent.includes('Ganancia salida 5: -10 dB: aplicado'), null, { timeout: 15000 });
   await page.click('[data-load="0"]');
   await page.waitForFunction(() => (document.querySelector('#log').textContent.match(/Lectura completa/g) || []).length >= 3, null, { timeout: 90000 });
-  const g5 = await page.$eval('[data-k="gain:4"]', (el) => el.value);
+  const g5 = await sliderVal('gain:4');
   console.log('Ganancia salida 5 tras cargar el preset:', g5);
   if (g5 !== '-4.5') errors.push('El preset no restauró la ganancia');
   // Ganancia común: -3 dB a todas las salidas en uso
   const before = await page.evaluate(() => window.__mock.gains.map((b) => ((b[0] | (b[1] << 8)) << 16 >> 16) / 100));
   await tab('home');
-  await page.$eval('[data-k="offset"]', (el) => { el.value = '-3'; el.dispatchEvent(new Event('input', { bubbles: true })); });
+  await typeNum('offset', '-3');
   await page.waitForFunction(() => document.querySelector('#log').textContent.includes('(común -3 dB): aplicado'), null, { timeout: 15000 });
   await page.waitForTimeout(1500);
   const afterG = await page.evaluate(() => window.__mock.gains.map((b) => ((b[0] | (b[1] << 8)) << 16 >> 16) / 100));
   console.log('Ganancias antes/después de la común -3 dB:', before.join(' '), '|', afterG.join(' '));
   if (!before.every((g, i) => Math.abs(afterG[i] - Math.max(-60, g - 3)) < 0.01)) errors.push('La ganancia común no se aplicó a todas las salidas');
+  // Ganancia común en modo "Igualar": todas las salidas en uso quedan en -6 dB
+  await page.click('[data-gmode="set"]');
+  await typeNum('level', '-6');
+  await page.waitForFunction(() => window.__mock.gains.every((b) => ((b[0] | (b[1] << 8)) << 16 >> 16) === -600), null, { timeout: 15000 });
+  console.log('Igualar a -6 dB: todas las salidas en -6');
+  // Mis ecualizaciones: guardar, importar (Equalizer APO), exportar y eliminar
+  await tab('eq');
+  await page.click('#eqp-save');
+  await page.waitForSelector('.eqp-list [data-eqp-load="0"]');
+  await page.click('#eqp-paste');
+  await page.fill('#eqp-text', 'Preamp: -3 dB\nFilter 1: ON PK Fc 125 Hz Gain -6 dB Q 4.32\nFilter 2: ON HSC Fc 8000 Hz Gain 3 dB');
+  await page.click('#eqp-text-go');
+  await logHas('cargada en el EQ general');
+  const imp = await page.evaluate(() => ({ n: document.querySelectorAll('.eqp-list [data-eqp-load]').length, cur: document.querySelector('.eqp.cur b')?.textContent }));
+  console.log('Ecualizaciones guardadas tras importar:', imp);
+  if (imp.n !== 1 || imp.cur !== 'Prueba') errors.push('Guardar/importar ecualización falló');
+  await page.waitForFunction(() => document.querySelector('#eq-status')?.textContent.includes('Todo enviado'), null, { timeout: 60000 });
+  const g125 = await page.evaluate(() => { const b = window.__mock.eq[9][8]; return ((b[2] | (b[3] << 8)) << 16 >> 16) / 100; });
+  if (Math.abs(g125 - -6) > 0.2) errors.push(`El EQ importado no llegó al DSP (125 Hz sub: ${g125})`);
+  await page.click('[data-eqp-more="0"]');
+  const [dl] = await Promise.all([page.waitForEvent('download'), page.click('[data-eqp-exp="0"]')]);
+  const exported = require('fs').readFileSync(await dl.path(), 'utf8');
+  console.log('Exportada:', dl.suggestedFilename(), exported.slice(0, 60));
+  if (!exported.startsWith('GraphicEQ: 20 ')) errors.push('La exportación no es GraphicEQ');
+  await page.click('[data-eqp-del="0"]');
+  await page.waitForFunction(() => !document.querySelector('.eqp-list [data-eqp-load]'));
   // Ecualización automática (micrófono falso de Chromium, tiempos acortados)
   await tab('eq');
   await page.click('[data-auto-src="phone"]');

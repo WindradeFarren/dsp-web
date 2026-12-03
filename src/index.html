@@ -105,6 +105,41 @@ input[type=range].accent { --fill: var(--accent); }
   min-width: 78px; padding: 6px 10px; border-radius: 8px; background: var(--panel2);
   font-variant-numeric: tabular-nums; font-weight: 600; font-size: 15px; text-align: center;
 }
+/* Deslizador propio: rango completo; al dejar el dedo quieto, lupa y ajuste fino */
+.slider { position: relative; height: 34px; touch-action: none; cursor: pointer; outline: none; --p: 50%; -webkit-user-select: none; user-select: none; }
+.sl-track { position: absolute; left: 14px; right: 14px; top: 50%; height: 6px; margin-top: -3px; border-radius: 3px; background: rgba(255, 255, 255, .18); overflow: hidden; }
+.sl-fill { height: 100%; width: var(--p); background: #fff; }
+.slider.accent .sl-fill { background: var(--accent); }
+.sl-thumb { position: absolute; top: 50%; left: calc(14px + (100% - 28px) * var(--p) / 100%); width: 26px; height: 26px; margin: -13px 0 0 -13px; border-radius: 50%; background: #fff; box-shadow: 0 1px 6px rgba(0, 0, 0, .45); }
+.slider:focus-visible .sl-thumb { outline: 2px solid var(--accent); outline-offset: 2px; }
+.slider.big { height: 48px; }
+.slider.big .sl-track { height: 12px; margin-top: -6px; border-radius: 6px; }
+.slider.big .sl-thumb { width: 36px; height: 36px; margin: -18px 0 0 -18px; }
+.loupe { position: fixed; z-index: 60; transform: translate(-50%, -100%); pointer-events: none; background: rgba(44, 44, 46, .96); border: 1px solid rgba(255, 255, 255, .14);
+  border-radius: 14px; padding: 6px 12px; box-shadow: 0 8px 24px rgba(0, 0, 0, .5); text-align: center; min-width: 96px; }
+.loupe[hidden] { display: none; }
+.loupe-val { font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.loupe-ruler, .loupe-tag { display: none; }
+.loupe.fine { min-width: 160px; border-color: var(--accent); }
+.loupe.fine .loupe-val { font-size: 26px; }
+.loupe.fine .loupe-ruler { display: block; position: relative; height: 18px; margin: 4px 0 2px; width: 160px;
+  background-image: linear-gradient(90deg, rgba(255, 255, 255, .9) 2px, transparent 2px), linear-gradient(90deg, rgba(255, 255, 255, .45) 1px, transparent 1px);
+  background-size: 80px 100%, 8px 50%; background-repeat: repeat-x; background-position-y: bottom, bottom; }
+.loupe.fine .loupe-ruler::after { content: ""; position: absolute; left: 79px; top: -2px; bottom: -2px; width: 2px; background: var(--accent); }
+.loupe.fine .loupe-tag { display: block; font-size: 11px; color: var(--accent); font-weight: 600; letter-spacing: .3px; }
+/* Número escribible */
+.num-field { display: inline-flex; align-items: center; gap: 4px; background: var(--panel2); border-radius: 8px; padding: 0 8px 0 0; }
+.num-field .num { width: 64px; background: transparent; border: 0; padding: 6px 2px 6px 10px; font: inherit; font-size: 16px; font-weight: 600; color: var(--text);
+  text-align: right; font-variant-numeric: tabular-nums; outline: none; }
+.num-field:focus-within { box-shadow: 0 0 0 2px var(--accent); }
+.num-field .unit { color: var(--muted); font-size: 14px; }
+.num-field .sign { display: none; padding: 4px 10px; margin-left: 4px; font-weight: 700; background: var(--panel3); }
+.num-field:focus-within .sign { display: inline-block; }
+.num-field:focus-within + .fine-btn { display: none; }
+.fine-btn { padding: 6px 10px; font-size: 13px; background: transparent; color: var(--accent); }
+.ctl { margin: 4px 0; }
+.ctl-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ctl-label { flex: 1; min-width: 90px; color: var(--muted); font-size: 14px; }
 .slider-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 12px; align-items: center; }
 .slider-row svg { width: 20px; height: 20px; color: var(--muted); }
 
@@ -180,6 +215,19 @@ input[type=range].accent { --fill: var(--accent); }
 #eq-svg .eq-pt { fill: #000; stroke: var(--accent); stroke-width: 3; }
 #eq-svg .eq-pt.sel { fill: #fff; stroke: var(--accent); }
 .mini-eq { width: 100%; height: 70px; display: block; }
+.eqp-list { display: grid; gap: 8px; margin-top: 8px; }
+.eqp { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: center; background: var(--panel2); border-radius: 12px; padding: 6px; }
+.eqp.cur { box-shadow: inset 0 0 0 1.5px var(--accent); }
+.eqp-main { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 10px; align-items: center; background: transparent; padding: 0; text-align: left; border-radius: 8px; }
+.eqp-art { height: 44px; border-radius: 8px; background: #000; overflow: hidden; }
+.eqp-art .mini-eq { width: 100%; height: 100%; display: block; }
+.eqp-txt { min-width: 0; }
+.eqp-txt b { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.eqp-txt small { color: var(--muted); }
+.eqp.cur .eqp-txt small { color: var(--accent); }
+.eqp-more { background: transparent; color: var(--muted); padding: 8px 10px; letter-spacing: 1px; }
+.eqp-actions { grid-column: 1 / -1; display: flex; gap: 8px; flex-wrap: wrap; padding: 4px 2px 2px; }
+button.danger { color: var(--bad); }
 .steps { margin: 12px 0; padding-left: 22px; color: var(--muted); font-size: 14px; }
 .steps li { margin: 6px 0; }
 .steps a { color: var(--accent); }
@@ -245,16 +293,14 @@ progress[hidden] { display: none; }
 .sheet-head { display: flex; justify-content: space-between; align-items: center; }
 .sheet-head b { font-size: 17px; }
 .fine-value { text-align: center; font-size: 44px; font-weight: 700; font-variant-numeric: tabular-nums; margin: 12px 0 2px; }
-.fine-range-wrap { padding: 18px 4px 6px; }
-#fine-range { height: 44px; }
-#fine-range::-webkit-slider-runnable-track { height: 12px; border-radius: 6px; }
-#fine-range::-webkit-slider-thumb { width: 36px; height: 36px; margin-top: -12px; }
+.fine-range-wrap { padding: 14px 0 6px; }
 .fine-scale { display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .fine-steps { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 14px 0; }
 .fine-steps button { padding: 12px 0; font-size: 16px; font-weight: 600; }
-.fine-type { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px; }
+.fine-type { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px; align-items: center; }
 .fine-type input { font-size: 20px; text-align: center; }
 .fine-type button { min-width: 56px; }
+#fine-ok { width: 100%; margin-top: 14px; padding: 14px 0; font-size: 18px; border-radius: 12px; }
 </style>
 </head>
 <body>
@@ -290,6 +336,7 @@ progress[hidden] { display: none; }
 <main class="tab" id="tab-eq" hidden>
   <div class="large-title"><h1>Ecualizador</h1></div>
   <div id="eq"><p class="muted">Conecta el DSP para ecualizar.</p></div>
+  <div id="eqpresets"></div>
   <div id="autoeq"></div>
 </main>
 
@@ -376,10 +423,10 @@ progress[hidden] { display: none; }
 <div class="sheet-back" id="fine" hidden>
   <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="fine-title">
     <div class="grabber"></div>
-    <div class="sheet-head"><b id="fine-title">Ajuste</b><button class="ghost" id="fine-done">Listo</button></div>
+    <div class="sheet-head"><b id="fine-title">Ajuste</b><button class="ghost" id="fine-cancel">Cancelar</button></div>
     <div class="fine-value" id="fine-value">0 dB</div>
     <div class="fine-range-wrap">
-      <input type="range" id="fine-range" class="accent" aria-label="Ajuste fino">
+      <div id="fine-slider"></div>
       <div class="fine-scale"><span id="fine-lo"></span><span id="fine-hi"></span></div>
     </div>
     <div class="fine-steps">
@@ -387,11 +434,14 @@ progress[hidden] { display: none; }
     </div>
     <div class="fine-type">
       <button id="fine-sign" aria-label="Cambiar signo">±</button>
-      <input type="text" id="fine-num" inputmode="decimal" autocomplete="off" aria-label="Escribir valor">
-      <button id="fine-apply" class="primary">OK</button>
+      <input type="text" id="fine-num" inputmode="decimal" enterkeyhint="done" autocomplete="off" aria-label="Escribir valor">
+      <span class="muted">dB</span>
     </div>
+    <button id="fine-ok" class="primary">OK</button>
   </div>
 </div>
+
+<div class="loupe" id="loupe" hidden aria-hidden="true"><div class="loupe-tag">AJUSTE FINO</div><div class="loupe-val" id="loupe-val"></div><div class="loupe-ruler" id="loupe-ruler"></div></div>
 
 <script type="module">
 /*__APP__*/
