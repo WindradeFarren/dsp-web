@@ -385,8 +385,16 @@ const mock = () => {
   const fadeTxt = await page.$eval('#fade-text', (el) => el.textContent);
   console.log('Balance:', fadeTxt, '· salida 1', g0, '→', await gainOf(0), '· salida 2', g1, '→', await gainOf(1), '· sub', g8, '→', await gainOf(8));
   if (await gainOf(8) !== g8 || await gainOf(1) !== g1) errors.push('El balance cambió el sub o el lado derecho');
+  // Con balance puesto, mover la salida 2 enlazada: la 1 recibe la misma ganancia propia
+  // (−4) más su balance, no el mismo valor final.
+  const bal0 = (await gainOf(0)) - g0;
+  await tab('out');
+  await typeNum('gain:1', '-4');
+  await waitM(([b]) => ((window.__mock.gains[0][0] | (window.__mock.gains[0][1] << 8)) << 16 >> 16) / 100 === Math.max(-60, -4 + b), [bal0], 30000);
+  console.log('Enlace con balance: salida 2 =', await gainOf(1), '· salida 1 =', await gainOf(0));
+  await tab('car');
   await page.click('#fade-center');
-  await waitM(([a]) => ((window.__mock.gains[0][0] | (window.__mock.gains[0][1] << 8)) << 16 >> 16) / 100 === a, [g0], 30000);
+  await waitM(() => ((window.__mock.gains[0][0] | (window.__mock.gains[0][1] << 8)) << 16 >> 16) / 100 === -4, [], 30000);
   console.log('Centrar: salida 1 vuelve a', await gainOf(0));
   await tab('out');
   // Solo de la salida 9 (con su pareja 10): las demás se silencian y luego se restauran

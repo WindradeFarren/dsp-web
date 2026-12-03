@@ -657,9 +657,13 @@ function deriveOwnGain() {
 // Con el enlace izquierda/derecha activo, la ganancia y el silencio se copian a la pareja.
 async function setGain(ch, change, linked = true, render = true) {
   const chs = linked && change.phase180 === undefined ? withPartner(ch) : [ch];
+  // La pareja recibe la misma ganancia propia, no la misma final: así conserva su propio
+  // balance del mapa (p. ej. la izquierda más baja que la derecha).
+  const own = change.gainDb !== undefined ? round01(change.gainDb - layerOf(ch)) : null;
   for (const c of chs) {
     if (!S.state.gains[c]) continue;
     const g = { ...S.state.gains[c], ...change };
+    if (own != null && c !== ch) g.gainDb = finalChannelGain(own, layerOf(c));
     const what = change.mute !== undefined ? (g.mute ? 'silenciar' : 'quitar silencio') : change.phase180 !== undefined ? (g.phase180 ? 'fase invertida' : 'fase normal') : fmtDb(g.gainDb);
     if (await sendSet(cmd.gainSet(S.proId, c, g), `Ganancia salida ${c + 1}: ${what}${c !== ch ? ' (enlazada)' : ''}`)) {
       S.state.gains[c] = g;

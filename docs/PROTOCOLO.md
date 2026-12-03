@@ -298,6 +298,7 @@ Ya confirmado:
 
 - ✅ **Lectura completa** (26 comandos GET, 0 fallos, unos 3,5 s): todos los formatos de respuesta coinciden con §3.
   - `PRESET_NAME_MULTI_GET`: 8 presets × 21 bytes (len 169). Los nombres van rellenados con `00` o con espacios.
+  - Al guardar la memoria 8 con el nombre "OFAR", la memoria 1 (índice 0) también pasó a llamarse "OFAR" (antes "6"). Parece que el índice 0 refleja el nombre del último guardado; no se ha comprobado si también se copian sus ajustes.
   - `EQ_MULTI_GET`: len 252 = 4 + 31 × 8.
   - `MIX_MULTI_GET`: len 151 = 1 + 10 × (1 + 14). Valores 0 o 100 (`0x64`) → confirma que son porcentajes.
   - `OUTMODE_MULTI_GET`: los valores reales confirman `site`/`side`/`spk` (§4.4): agudos L/R, medio-graves L/R, traseros completos L/R, 2 sin usar y subwoofer L/R.
