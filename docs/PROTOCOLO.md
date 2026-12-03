@@ -172,7 +172,7 @@ Las respuestas a un *GET* usan **el mismo código** de comando y su payload tien
 | Q de EQ | `u16` = Q × 100 | por defecto 4.32 | ✅ |
 | Frecuencia (EQ, HPF, LPF) | `u16` en Hz | 20 … 20000 | ✅ |
 | Retardo | `u16` = ms × 100 | — | ✅ La app convierte a cm/pulgadas solo para mostrarlo |
-| Booster | `s16` en dB (×1) | −6 … +6 dB | ✅ Enteros; 4 bandas: 0 graves, 1 medios, 2 agudos, 3 subwoofer 🔶 |
+| Booster | `s16` en dB (×1) | −6 … +6 dB | ✅ Enteros; 4 bandas: 0 agudos, 1 medios, 2 graves, 3 subwoofer (comprobado a oído en el equipo real) |
 | Mute | `u8` | 0 = sonando, 1 = silenciado | ✅ |
 | Phase | `u8` | 0 = 0°, 1 = 180° | ✅ |
 | Bypass | `u8` | 0 = filtro activo, 1 = desactivado ("OFF") | ✅ |
