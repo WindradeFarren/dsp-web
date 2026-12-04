@@ -80,7 +80,7 @@ function gSet(k, v) { try { localStorage.setItem(`dsp-web:${k}`, JSON.stringify(
 const GH = { session: Math.random().toString(36).slice(2, 8), sent: 0, timer: null, first: 0, busy: false };
 const GH_QUIET = 90e3, GH_MAXWAIT = 600e3; // sube tras 90 s sin actividad (o cada 10 min como mucho)
 // Servidor de registros (worker/logs-worker.js): guarda el token de GitHub; la app solo manda una clave corta.
-const LOG_SERVER_DEFAULT = '';
+const LOG_SERVER_DEFAULT = 'https://dsp-logs.windrade.workers.dev';
 const ghCfg = () => {
   const token = String(gGet('ghToken', '') || '').trim();
   return {
