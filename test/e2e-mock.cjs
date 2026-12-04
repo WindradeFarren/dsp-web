@@ -105,12 +105,13 @@ const mock = () => {
   Object.defineProperty(navigator, 'bluetooth', { value: { requestDevice: async () => dev } });
 };
 
-(async () => {
+module.exports = { mock };
+if (require.main === module) (async () => {
   const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] });
   const page = await browser.newPage({ viewport: { width: 1300, height: 1000 } });
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message + ' @ ' + (e.stack || '').split('\n').slice(1, 4).join(' / ')));
-  page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
+  page.on('console', (m) => m.type() === 'error' && !/status of 401/.test(m.text()) && errors.push(m.text()));
   await page.addInitScript(mock);
   await page.addInitScript(() => {
     window.__AUTOEQ_FAST = true;
@@ -569,6 +570,28 @@ const mock = () => {
     await route.fulfill({ status: 201, contentType: 'application/json', body: '{"content":{}}' });
   });
   await tab('set');
+  // Servidor de registros (simulado): clave corta en vez de token
+  const srvReqs = [];
+  await page.route('https://logs.prueba.dev/**', async (route) => {
+    const r = route.request();
+    srvReqs.push({ url: r.url(), method: r.method(), key: r.headers()['x-log-key'], body: JSON.parse(r.postData() || '{}') });
+    const ok = r.headers()['x-log-key'] === 'clave-buena';
+    await route.fulfill({ status: ok ? 201 : 401, contentType: 'application/json', body: JSON.stringify(ok ? { ok: true, path: 'logs/2026-01-01/x.txt' } : { error: 'Clave incorrecta' }) });
+  });
+  if (await page.$eval('#log-mode', (el) => el.value) !== 'server' || await page.isVisible('#gh-token')) errors.push('El modo servidor no es el predeterminado');
+  await page.fill('#log-url', 'https://logs.prueba.dev/logs/'); await page.press('#log-url', 'Tab');
+  await page.fill('#log-key', 'clave-mala'); await page.press('#log-key', 'Tab');
+  await page.click('#gh-send');
+  await page.waitForFunction(() => /No se pudo subir: 401: la clave no es correcta/.test(document.querySelector('#gh-status').textContent), null, { timeout: 15000 });
+  await page.fill('#log-key', 'clave-buena'); await page.press('#log-key', 'Tab');
+  await page.click('#gh-send');
+  await page.waitForFunction(() => /Último envío.*logs\/2026-01-01\/x\.txt/.test(document.querySelector('#gh-status').textContent), null, { timeout: 15000 });
+  const sv = srvReqs[1];
+  console.log('Servidor:', srvReqs.map((r) => `${r.method} ${r.url} (${r.key})`).join(' · '));
+  if (!sv || sv.method !== 'POST' || sv.url !== 'https://logs.prueba.dev/logs' || !/^\d{6}-\w+-manual\.txt$/.test(sv.body.name) || !/^\d{4}-\d\d-\d\d$/.test(sv.body.day)
+    || !Buffer.from(sv.body.content || '', 'base64').toString('utf8').includes('== Estado decodificado ==')) errors.push('La subida al servidor de registros no se hizo bien');
+  await page.screenshot({ path: path.resolve(__dirname, '../dist/iphone-registros.png') });
+  await page.selectOption('#log-mode', 'github');
   await page.fill('#gh-repo', 'https://github.com/usuario/dsp-logs'); await page.press('#gh-repo', 'Tab');
   await page.fill('#gh-token', 'github_pat_prueba'); await page.press('#gh-token', 'Tab');
   await page.click('#gh-send');

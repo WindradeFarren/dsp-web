@@ -40,8 +40,9 @@ body.sheet-open { overflow: hidden; }
 #undo-btn[hidden] { display: none; }
 .link-pairs { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .gh-fields { display: grid; gap: 8px; margin-top: 10px; }
+.gh-fields[hidden] { display: none; }
 .gh-fields label { display: flex; flex-direction: column; align-items: stretch; gap: 4px; font-size: 14px; color: var(--muted); text-align: left; }
-.gh-fields input { width: 100%; box-sizing: border-box; font-size: 16px; }
+.gh-fields input, .gh-fields select { width: 100%; box-sizing: border-box; font-size: 16px; }
 .gh-auto { display: flex; gap: 8px; align-items: center; margin-top: 10px; font-size: 14px; }
 .solo-filter { display: flex; align-items: center; gap: 8px; margin: 0 2px 10px; font-size: 14px; }
 .chip-check { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 16px; background: var(--panel2); font-size: 14px; }
@@ -107,7 +108,7 @@ button.ghost { background: transparent; color: var(--accent); padding: 9px 4px; 
 button:disabled { opacity: .4; cursor: not-allowed; }
 button[hidden] { display: none; }
 label { display: inline-flex; gap: 8px; align-items: center; font-size: 15px; }
-input[type=number], input[type=text], input[type=password], select, textarea {
+input[type=number], input[type=text], input[type=password], input[type=email], input[type=url], select, textarea {
   font: inherit; font-size: 16px; padding: 8px 10px; border: 0; border-radius: 9px;
   background: var(--panel2); color: var(--text);
 }
@@ -469,10 +470,33 @@ button.solo { padding: 6px 12px; font-size: 14px; }
     <div class="item"><label for="opt-autoread">Leer todo al conectar</label><input type="checkbox" id="opt-autoread" checked></div>
     <div class="item"><label for="opt-autoconn">Reconectar al abrir (si el navegador lo permite)</label><input type="checkbox" id="opt-autoconn" checked></div>
   </div>
+  <div class="section-title"><span>Cuenta<button class="help" data-help="cuenta" aria-label="Ayuda">?</button></span></div>
+  <section class="card" id="cloud-card">
+    <p class="note" style="margin-top:0">Guarda en la nube tus curvas, espacios, perfiles y preferencias para recuperarlos en otro teléfono o al reinstalar la app.</p>
+    <div id="cloud-logged-out">
+      <div class="gh-fields">
+        <label>Correo <input id="cloud-email" type="email" autocomplete="username" autocapitalize="off" spellcheck="false" placeholder="tu@correo.com"></label>
+        <label>Contraseña <input id="cloud-pass" type="password" autocomplete="current-password" placeholder="mínimo 6 caracteres"></label>
+      </div>
+      <div class="row" style="margin-top:10px"><button id="cloud-login" class="primary">Entrar</button><button id="cloud-signup">Crear cuenta</button><button id="cloud-reset">Olvidé la contraseña</button></div>
+    </div>
+    <div id="cloud-logged-in" hidden>
+      <p id="cloud-who" style="margin:0 0 10px"></p>
+      <div class="row"><button id="cloud-sync" class="primary">Sincronizar ahora</button><button id="cloud-logout">Cerrar sesión</button><button id="cloud-delete" class="danger">Eliminar cuenta</button></div>
+    </div>
+    <p class="note" id="cloud-status" style="margin-bottom:0"></p>
+  </section>
   <div class="section-title"><span>Registros en GitHub<button class="help" data-help="github" aria-label="Ayuda">?</button></span></div>
   <section class="card" id="gh-card">
-    <p class="note" style="margin-top:0">Sube el registro de diagnóstico a un repositorio tuyo para revisarlo desde allí, sin copiar y pegar.</p>
+    <p class="note" style="margin-top:0">Sube el registro de diagnóstico para revisarlo desde allí, sin copiar y pegar.</p>
     <div class="gh-fields">
+      <label>Enviar por <select id="log-mode"><option value="server">Servidor de registros (recomendado)</option><option value="github">GitHub directo (token propio)</option></select></label>
+    </div>
+    <div class="gh-fields" id="log-server-fields">
+      <label>Dirección del servidor <input id="log-url" type="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://dsp-logs.….workers.dev"></label>
+      <label>Clave <input id="log-key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="clave corta"></label>
+    </div>
+    <div class="gh-fields" id="log-gh-fields">
       <label>Repositorio <input id="gh-repo" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="usuario/repositorio"></label>
       <label>Token <input id="gh-token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="github_pat_…"></label>
     </div>

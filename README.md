@@ -11,7 +11,8 @@ Herramienta de diagnóstico por Bluetooth (Web Bluetooth) para el DSP LD8A10P.
 - **Mi subwoofer** (Salidas): perfiles con parámetros seguros (por ahora Pioneer TS-WX130EA, o personalizado): subsónico, paso bajo, EQ y ganancia limitados en las salidas de sub para que no se caliente.
 - **Probar parlantes** (Salidas): un botón por salida o pareja enlazada que deja sonando solo esa; mientras suena, la pestaña muestra solo esas salidas y un atajo a su ecualizador.
 - **Curvas por salida** (EQ, con una salida elegida): curvas sugeridas según el tipo de parlante (tweeter, medio-grave, rango completo, sub…) y curvas propias guardadas con nombre.
-- **Registros en GitHub** (Ajustes): sube el diagnóstico a `logs/` de un repositorio (mejor privado) con un token propio; puede hacerlo solo tras 90 s sin actividad y al salir.
+- **Registros en GitHub** (Ajustes): sube el diagnóstico a `logs/` de un repositorio privado, por el **servidor de registros** (Cloudflare Worker con el token guardado; la app solo lleva una clave corta, ver [docs/SERVIDOR-REGISTROS.md](docs/SERVIDOR-REGISTROS.md)) o directo con un token propio; puede hacerlo solo tras 90 s sin actividad y al salir.
+- **Cuenta** (Ajustes, opcional): correo y contraseña con Firebase; guarda en la nube todo lo guardado en el aparato y lo recupera al reinstalar u otro teléfono. Configuración: [docs/CUENTAS.md](docs/CUENTAS.md).
 - **Avisos visibles** al guardar o cargar (✓ / ✕) y animación al pulsar los botones.
 - **Deshacer** (botón flotante): vuelve atrás el último grupo de cambios enviados al DSP, hasta 30 pasos.
 - **Enlace por pareja:** el enlace izquierda/derecha se activa en general o pareja por pareja.
@@ -23,8 +24,9 @@ Herramienta de diagnóstico por Bluetooth (Web Bluetooth) para el DSP LD8A10P.
   `DSP-Car-Music.apk` (Android), `DSP-Car-Music-portable.exe` y `DSP-Car-Music-instalador.exe` (Windows).
 - **Android** (`android-shell/`): Capacitor + `@capacitor-community/bluetooth-le`. El WebView de Android no trae Web Bluetooth; `src/nativeble.js` crea un `navigator.bluetooth` mínimo sobre el plugin nativo. Firma: secreto `ANDROID_KEYSTORE_B64` (+ `ANDROID_KEYSTORE_PASS`, alias `dsp`) o, si no existe, una clave guardada en la caché de Actions.
 - **Windows** (`desktop/`): Electron, que sí trae Web Bluetooth; `main.js` elige solo el "Car Music" (o muestra la lista) y permite micrófono y Bluetooth.
+- **Google Play**: Actions también genera `DSP-Car-Music-PlayStore.aab` (versión automática). Guía, textos de la ficha y respuestas de seguridad de datos: [docs/PLAYSTORE.md](docs/PLAYSTORE.md). Política de privacidad: `privacidad.html`. Imágenes: `store/` (`node tools/store-assets.cjs`).
 - En Android también funciona sin APK: Chrome abre la página publicada con Web Bluetooth.
 
 ## Desarrollo
 - Código fuente en `src/`; `node build.mjs` genera `dist/dsp-diagnostico.html`. También escribe `index.html`, que es la página publicada. `node tools/pink-noise.mjs` regenera `pink-noise.wav`.
-- Pruebas: `node test/protocol.test.mjs`, `node test/eqlogic.test.mjs`, `node test/autoeq.test.mjs`, `node test/eqimport.test.mjs` y `node test/e2e-mock.cjs` (DSP simulado, requiere Playwright).
+- Pruebas: `node test/protocol.test.mjs`, `node test/eqlogic.test.mjs`, `node test/autoeq.test.mjs`, `node test/eqimport.test.mjs`, `node test/nativeble.test.mjs`, `node test/worker.test.mjs`, `node test/cloud.test.mjs`, `node test/e2e-mock.cjs` (DSP simulado) y `node test/e2e-cloud.cjs` (cuenta con Firebase simulado); las dos últimas requieren Playwright.

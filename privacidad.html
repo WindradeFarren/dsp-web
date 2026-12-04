@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DSP Car Music · Privacidad</title>
+<style>
+:root { --bg: #fff; --fg: #1a1a1a; --muted: #555; --line: #ddd; --accent: #d81b3c; }
+@media (prefers-color-scheme: dark) { :root { --bg: #111; --fg: #eee; --muted: #aaa; --line: #333; --accent: #ff4d6a; } }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 720px; margin: 0 auto; padding: 24px 16px 48px; }
+h1 { font-size: 1.6rem; margin: 0 0 4px; }
+h2 { font-size: 1.15rem; margin: 28px 0 6px; }
+p, li { color: var(--fg); }
+.muted { color: var(--muted); }
+a { color: var(--accent); }
+table { border-collapse: collapse; width: 100%; font-size: 15px; }
+th, td { text-align: left; border-bottom: 1px solid var(--line); padding: 8px 6px; vertical-align: top; }
+</style>
+</head>
+<body>
+<main>
+<h1>Política de privacidad</h1>
+<p class="muted">DSP Car Music (web, Android y Windows) · Última actualización: 4 de diciembre de 2026</p>
+
+<p>DSP Car Music es una herramienta para ajustar por Bluetooth procesadores de sonido (DSP) de auto.
+Funciona sin cuenta. Esta página explica qué datos usa y dónde quedan.</p>
+
+<h2>Datos que se quedan en tu aparato</h2>
+<ul>
+  <li><b>Ajustes</b>: curvas de ecualización, espacios de ajustes, perfil del subwoofer, mapa del auto y preferencias. Se guardan en el almacenamiento local de la app.</li>
+  <li><b>Bluetooth</b>: la app busca y se conecta solo al DSP que eliges. Recuerda su identificador para reconectar. No se usa la ubicación.</li>
+  <li><b>Micrófono</b>: solo durante la ecualización automática, cuando la inicias tú. El sonido se analiza en el aparato y <b>no se graba ni se envía</b>.</li>
+</ul>
+
+<h2>Cuenta (opcional)</h2>
+<p>Si creas una cuenta, se guardan en <b>Google Firebase</b> (Authentication y Cloud Firestore):</p>
+<table>
+  <tr><th>Dato</th><th>Para qué</th></tr>
+  <tr><td>Correo y contraseña (la contraseña la guarda Firebase cifrada)</td><td>Entrar a tu cuenta y cambiar la contraseña.</td></tr>
+  <tr><td>Copia de tus ajustes de la app, fecha y tipo de aparato (p. ej. "Android")</td><td>Recuperarlos al reinstalar o en otro aparato.</td></tr>
+</table>
+<p>Cada cuenta solo puede leer sus propios datos. No se usan para publicidad, no se venden y no se comparten con nadie más.</p>
+
+<h2>Registros de diagnóstico (opcional)</h2>
+<p>Si activas <i>Registros</i> en Ajustes, la app envía el registro técnico de la conexión con el DSP (órdenes Bluetooth,
+estado del DSP, modelo del navegador o aparato) a un repositorio privado del desarrollador, para buscar fallos.
+No incluye tu correo ni datos personales. Puedes desactivarlo en cualquier momento.</p>
+
+<h2 id="eliminar">Eliminar tus datos</h2>
+<ul>
+  <li><b>Desde la app</b>: Ajustes → Cuenta → <b>Eliminar cuenta</b>. Se borran al momento la cuenta y la copia en la nube.</li>
+  <li><b>Sin la app instalada</b>: abre la versión web <a href="https://windradefarren.github.io/dsp-web/">windradefarren.github.io/dsp-web</a>, entra con tu cuenta en Ajustes → Cuenta y pulsa <b>Eliminar cuenta</b>.</li>
+  <li>Los ajustes del aparato se borran al desinstalar la app o borrar sus datos.</li>
+</ul>
+
+<h2>Seguridad</h2>
+<p>Las conexiones con Firebase y con el servidor de registros van cifradas (HTTPS).</p>
+
+<h2>Menores</h2>
+<p>La app no está dirigida a menores de 13 años.</p>
+
+<h2>Contacto</h2>
+<p>Dudas o solicitudes: <a href="https://github.com/WindradeFarren/dsp-web/issues">github.com/WindradeFarren/dsp-web/issues</a>.</p>
+</main>
+</body>
+</html>

@@ -16,6 +16,7 @@ import { msToCm, cmToMs, delaysFromDistances, pairOutputs } from './tuning.js';
 import { CARS, CAR_KEYS, headPos, speakerPos, distanceCm, fadeArea, fadeDb, fadeText } from './scene.js';
 import { SUB_PROFILES, CUSTOM_DEFAULT, CUSTOM_RANGE, subProfile, eqCap, safeSubPlan } from './subs.js';
 import { HELP } from './help.js';
+import { FIREBASE_CONFIG, createCloud, collectLocal, applyData, cloudSynced } from './cloud.js';
 
 const $ = (id) => document.getElementById(id);
 const uuid16 = (n) => `0000${n.toString(16).padStart(4, '0')}-0000-1000-8000-00805f9b34fb`;
@@ -69,17 +70,27 @@ function exportText(from = 0, to = S.log.length) {
 }
 
 // ---------------------------------------------------------------------------
-// Registros en GitHub: el diagnóstico se sube como archivo a un repositorio (logs/AAAA-MM-DD/…)
-// con un token personal guardado solo en este navegador. Cada subida lleva el estado del DSP y
+// Registros en GitHub: el diagnóstico se sube como archivo a un repositorio (logs/AAAA-MM-DD/…),
+// por el servidor de registros (clave corta) o directo con un token personal guardado en el navegador. Cada subida lleva el estado del DSP y
 // las líneas del registro nuevas desde la anterior.
 // ---------------------------------------------------------------------------
 // Preferencias del teléfono que no dependen del DSP conectado.
 function gGet(k, def) { try { const v = localStorage.getItem(`dsp-web:${k}`); return v == null ? def : JSON.parse(v); } catch { return def; } }
-function gSet(k, v) { try { localStorage.setItem(`dsp-web:${k}`, JSON.stringify(v)); return true; } catch { return false; } }
+function gSet(k, v) { try { localStorage.setItem(`dsp-web:${k}`, JSON.stringify(v)); cloudTouch(`dsp-web:${k}`); return true; } catch { return false; } }
 const GH = { session: Math.random().toString(36).slice(2, 8), sent: 0, timer: null, first: 0, busy: false };
 const GH_QUIET = 90e3, GH_MAXWAIT = 600e3; // sube tras 90 s sin actividad (o cada 10 min como mucho)
-const ghCfg = () => ({ repo: String(gGet('ghRepo', 'WindradeFarren/dsp-logs') || '').trim(), token: String(gGet('ghToken', '') || '').trim(), auto: gGet('ghAuto', true) !== false });
-const ghReady = (c = ghCfg()) => !!c.token && /^[\w.-]+\/[\w.-]+$/.test(c.repo);
+// Servidor de registros (worker/logs-worker.js): guarda el token de GitHub; la app solo manda una clave corta.
+const LOG_SERVER_DEFAULT = '';
+const ghCfg = () => {
+  const token = String(gGet('ghToken', '') || '').trim();
+  return {
+    mode: gGet('logMode', token ? 'github' : 'server') === 'github' ? 'github' : 'server',
+    url: String(gGet('logUrl', LOG_SERVER_DEFAULT) || '').trim().replace(/\/+$/, ''),
+    key: String(gGet('logKey', '') || '').trim(),
+    repo: String(gGet('ghRepo', 'WindradeFarren/dsp-logs') || '').trim(), token, auto: gGet('ghAuto', true) !== false,
+  };
+};
+const ghReady = (c = ghCfg()) => (c.mode === 'server' ? /^https?:\/\/[^\s/]+/.test(c.url) && !!c.key : !!c.token && /^[\w.-]+\/[\w.-]+$/.test(c.repo));
 function ghStatus(t) { const el = $('gh-status'); if (el) el.textContent = t; }
 function ghSchedule() {
   if (GH.busy || S.log.length <= GH.sent) return;
@@ -98,7 +109,7 @@ function b64utf8(str) {
 }
 async function ghUpload(reason = 'manual') {
   const c = ghCfg(), manual = reason === 'manual';
-  if (!ghReady(c)) { if (manual) toast('err', 'Falta el repositorio o el token de GitHub'); return false; }
+  if (!ghReady(c)) { if (manual) toast('err', c.mode === 'server' ? 'Falta la dirección o la clave del servidor' : 'Falta el repositorio o el token de GitHub'); return false; }
   const end = S.log.length;
   if (!manual && end <= GH.sent) return true;
   if (GH.busy) return false;
@@ -108,47 +119,204 @@ async function ghUpload(reason = 'manual') {
   const prevSent = GH.sent;
   GH.sent = end;
   ghStatus('Subiendo…');
-  if (manual) toast('busy', 'Subiendo el registro a GitHub…', 20000);
+  if (manual) toast('busy', 'Subiendo el registro…', 20000);
   const d = new Date(), p2 = (n) => String(n).padStart(2, '0');
   const day = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`, hms = `${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}`;
-  const path = `logs/${day}/${hms}-${GH.session}-${reason}.txt`;
+  const name = `${hms}-${GH.session}-${reason}.txt`;
+  let path = `logs/${day}/${name}`;
   try {
-    const body = JSON.stringify({ message: `Registro ${day} ${hms} (${reason})`, content: b64utf8(exportText(prevSent, end)) });
-    const r = await fetch(`https://api.github.com/repos/${c.repo}/contents/${path}`, {
-      method: 'PUT', body, keepalive: reason === 'salida' && body.length < 60000,
-      headers: { Authorization: `Bearer ${c.token}`, Accept: 'application/vnd.github+json', 'Content-Type': 'application/json' },
+    const content = b64utf8(exportText(prevSent, end));
+    const srv = c.mode === 'server';
+    const body = JSON.stringify(srv ? { name, day, content } : { message: `Registro ${day} ${hms} (${reason})`, content });
+    const r = await fetch(srv ? `${c.url}/logs` : `https://api.github.com/repos/${c.repo}/contents/${path}`, {
+      method: srv ? 'POST' : 'PUT', body, keepalive: reason === 'salida' && body.length < 60000,
+      headers: srv ? { 'X-Log-Key': c.key, 'Content-Type': 'application/json' }
+        : { Authorization: `Bearer ${c.token}`, Accept: 'application/vnd.github+json', 'Content-Type': 'application/json' },
     });
+    const j = await r.json().catch(() => ({}));
     if (!r.ok) {
-      const j = await r.json().catch(() => ({}));
-      const why = r.status === 401 ? 'el token no es válido o caducó'
-        : r.status === 404 ? `no existe "${c.repo}" o el token no tiene acceso a él`
-          : r.status === 403 ? 'el token no tiene permiso de escritura (Contents: Read and write)' : j.message || '';
+      const why = srv ? (r.status === 401 ? 'la clave no es correcta' : j.error || '')
+        : r.status === 401 ? 'el token no es válido o caducó'
+          : r.status === 404 ? `no existe "${c.repo}" o el token no tiene acceso a él`
+            : r.status === 403 ? 'el token no tiene permiso de escritura (Contents: Read and write)' : j.message || '';
       throw new Error(`${r.status}: ${why}`);
     }
+    if (srv && j.path) path = j.path;
     gSet('ghLast', d.getTime());
     ghStatus(`Último envío: ${d.toLocaleTimeString('es', { hour12: false })} · ${path}`);
-    if (manual) { toast('ok', 'Registro subido a GitHub'); log('OK', `Registro subido a GitHub: ${path}`); GH.sent = S.log.length; }
+    if (manual) { toast('ok', 'Registro subido'); log('OK', `Registro subido: ${path}`); GH.sent = S.log.length; }
     return true;
   } catch (e) {
     if (GH.sent === end) GH.sent = prevSent; // se vuelve a intentar con esas líneas
     ghStatus(`No se pudo subir: ${errText(e)}`);
-    if (manual) { toast('err', 'No se pudo subir a GitHub'); log('WARN', `GitHub: ${errText(e)}`); }
+    if (manual) { toast('err', 'No se pudo subir el registro'); log('WARN', `Registro: ${errText(e)}`); }
     return false;
   } finally { GH.busy = false; }
 }
 function initGh() {
   const c = ghCfg();
+  $('log-mode').value = c.mode;
+  $('log-url').value = c.url;
+  $('log-key').value = c.key;
   $('gh-repo').value = c.repo;
   $('gh-token').value = c.token;
   $('gh-auto').checked = c.auto;
-  const last = gGet('ghLast', 0);
-  ghStatus(!ghReady(c) ? 'Sin configurar.' : last ? `Último envío: ${new Date(last).toLocaleString('es', { hour12: false })}` : 'Listo; todavía no se subió nada.');
-  $('gh-repo').addEventListener('change', (e) => { gSet('ghRepo', e.target.value.trim().replace(/^https?:\/\/github\.com\//, '').replace(/\.git$|\/$/g, '')); $('gh-repo').value = ghCfg().repo; ghSchedule(); });
-  $('gh-token').addEventListener('change', (e) => { gSet('ghToken', e.target.value.trim()); ghSchedule(); });
+  const showMode = () => { const m = ghCfg().mode; $('log-server-fields').hidden = m !== 'server'; $('log-gh-fields').hidden = m !== 'github'; };
+  const idle = () => { const last = gGet('ghLast', 0); ghStatus(!ghReady() ? 'Sin configurar.' : last ? `Último envío: ${new Date(last).toLocaleString('es', { hour12: false })}` : 'Listo; todavía no se subió nada.'); };
+  showMode(); idle();
+  $('log-mode').addEventListener('change', (e) => { gSet('logMode', e.target.value); showMode(); idle(); ghSchedule(); });
+  $('log-url').addEventListener('change', (e) => { gSet('logUrl', e.target.value.trim().replace(/\/+$/, '').replace(/\/logs$/, '')); $('log-url').value = ghCfg().url; idle(); ghSchedule(); });
+  $('log-key').addEventListener('change', (e) => { gSet('logKey', e.target.value.trim()); idle(); ghSchedule(); });
+  $('gh-repo').addEventListener('change', (e) => { gSet('ghRepo', e.target.value.trim().replace(/^https?:\/\/github\.com\//, '').replace(/\.git$|\/$/g, '')); $('gh-repo').value = ghCfg().repo; idle(); ghSchedule(); });
+  $('gh-token').addEventListener('change', (e) => { gSet('ghToken', e.target.value.trim()); idle(); ghSchedule(); });
   $('gh-auto').addEventListener('change', (e) => { gSet('ghAuto', e.target.checked); if (e.target.checked) ghSchedule(); else clearTimeout(GH.timer); });
   $('gh-send').addEventListener('click', () => ghUpload('manual'));
   // Al salir de la web (o pasar a otra app) se intenta subir lo pendiente.
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && ghCfg().auto) ghUpload('salida'); });
+}
+
+// ---------------------------------------------------------------------------
+// Cuenta (cloud.js): copia en la nube de todo lo guardado en el teléfono, para recuperarlo al
+// reinstalar o en otro aparato. Se sube sola unos segundos después de cada cambio.
+// ---------------------------------------------------------------------------
+const CL = { api: null, timer: null, busy: false };
+const CLOUD_WAIT = 4000;
+const cloudSess = () => gGet('cloudSession', null);
+// Para pruebas se puede poner otro proyecto en dsp-web:cloudCfg ({ apiKey, projectId }).
+const cloudApi = () => (CL.api ||= createCloud({ config: gGet('cloudCfg', null)?.apiKey ? gGet('cloudCfg') : FIREBASE_CONFIG }));
+const cloudDevice = () => (navigator.bluetooth?.__native ? 'Android' : /Electron/.test(navigator.userAgent) ? 'Windows'
+  : /iPhone|iPad/.test(navigator.userAgent) ? 'iPhone' : /Android/.test(navigator.userAgent) ? 'Android (navegador)' : 'Navegador');
+const fmtWhen = (t) => new Date(t).toLocaleString('es', { hour12: false, dateStyle: 'short', timeStyle: 'short' });
+function cloudStatus(t) { const el = $('cloud-status'); if (el) el.textContent = t; }
+function cloudTouch(fullKey) {
+  if (!cloudSynced(fullKey) || !cloudSess()) return;
+  try { localStorage.setItem('dsp-web:cloudDirty', 'true'); } catch { /* nada */ }
+  clearTimeout(CL.timer);
+  CL.timer = setTimeout(() => cloudPush(), CLOUD_WAIT);
+}
+async function cloudToken() {
+  const s = await cloudApi().token(cloudSess());
+  gSet('cloudSession', s);
+  return s;
+}
+// Sube lo del teléfono. Si otro aparato guardó algo más nuevo, pregunta antes de pisarlo.
+async function cloudPush({ force = false } = {}) {
+  if (!cloudSess() || !cloudApi().ready()) return false;
+  if (CL.busy) { clearTimeout(CL.timer); CL.timer = setTimeout(() => cloudPush(), CLOUD_WAIT); return false; }
+  CL.busy = true; clearTimeout(CL.timer);
+  try {
+    const s = await cloudToken();
+    if (!force) {
+      const r = await cloudApi().pull(s);
+      if (r && r.updatedAt > gGet('cloudSyncedAt', 0)) { CL.busy = false; return cloudConflict(r); }
+    }
+    gSet('cloudDirty', false);
+    const at = await cloudApi().push(s, collectLocal(localStorage), cloudDevice(), 'web');
+    gSet('cloudSyncedAt', at);
+    cloudStatus(`Guardado en la nube: ${fmtWhen(at)}`);
+    return true;
+  } catch (e) {
+    gSet('cloudDirty', true);
+    cloudStatus(`No se pudo guardar en la nube: ${errText(e)}`);
+    if (e.status === 400 || e.status === 401) cloudCheckSession(e);
+    return false;
+  } finally { CL.busy = false; }
+}
+function cloudCheckSession(e) {
+  if (/TOKEN_EXPIRED|INVALID_REFRESH_TOKEN|USER_NOT_FOUND|USER_DISABLED/.test(e.code || '')) { cloudSignOut(true); toast('err', 'La sesión de la cuenta caducó; vuelve a entrar'); }
+}
+function cloudApply(r) {
+  applyData(localStorage, r.data);
+  gSet('cloudSyncedAt', r.updatedAt);
+  gSet('cloudDirty', false);
+  toast('ok', 'Ajustes recuperados de la cuenta; la app se recarga…', 3000);
+  log('OK', `Ajustes recuperados de la cuenta (${r.device || '?'}, ${fmtWhen(r.updatedAt)}).`);
+  setTimeout(() => location.reload(), 1200);
+  return true;
+}
+function cloudConflict(r) {
+  const yes = confirm(`La cuenta tiene ajustes más nuevos, guardados desde ${r.device || 'otro aparato'} el ${fmtWhen(r.updatedAt)}.\n\n`
+    + 'Aceptar: usar los de la cuenta (reemplazan los de este aparato).\nCancelar: quedarse con los de este aparato y guardarlos en la cuenta.');
+  return yes ? cloudApply(r) : cloudPush({ force: true });
+}
+// Al abrir la app o al pulsar "Sincronizar": trae lo nuevo o sube lo pendiente.
+async function cloudSync(manual = false) {
+  if (!cloudSess() || !cloudApi().ready()) return;
+  cloudStatus('Sincronizando…');
+  try {
+    const r = await cloudApi().pull(await cloudToken());
+    const dirty = gGet('cloudDirty', false);
+    if (!r) return cloudPush({ force: true });
+    if (r.updatedAt > gGet('cloudSyncedAt', 0)) return dirty ? cloudConflict(r) : cloudApply(r);
+    if (dirty) return cloudPush({ force: true });
+    cloudStatus(`Al día · último guardado: ${fmtWhen(r.updatedAt)} (${r.device || '?'})`);
+    if (manual) toast('ok', 'La cuenta está al día');
+  } catch (e) {
+    cloudStatus(`No se pudo sincronizar: ${errText(e)}`);
+    if (manual) toast('err', 'No se pudo sincronizar');
+    cloudCheckSession(e);
+  }
+}
+async function cloudSignIn(create) {
+  const email = $('cloud-email').value.trim(), pass = $('cloud-pass').value;
+  if (!email || !pass) { toast('err', 'Escribe el correo y la contraseña'); return; }
+  cloudStatus(create ? 'Creando la cuenta…' : 'Entrando…');
+  try {
+    const s = await (create ? cloudApi().signUp(email, pass) : cloudApi().signIn(email, pass));
+    gSet('cloudSession', s); gSet('cloudSyncedAt', 0); gSet('cloudDirty', true);
+    $('cloud-pass').value = '';
+    cloudRender();
+    log('OK', create ? 'Cuenta creada.' : 'Sesión iniciada en la cuenta.');
+    const r = create ? null : await cloudApi().pull(s);
+    if (!r) { await cloudPush({ force: true }); toast('ok', create ? 'Cuenta creada; ajustes guardados en la nube' : 'Sesión iniciada; ajustes guardados en la nube'); return; }
+    const local = Object.keys(collectLocal(localStorage)).length;
+    if (!local || confirm(`La cuenta tiene ajustes guardados desde ${r.device || 'otro aparato'} el ${fmtWhen(r.updatedAt)}.\n\n`
+      + 'Aceptar: recuperarlos (reemplazan los de este aparato).\nCancelar: guardar en la cuenta los de este aparato.')) cloudApply(r);
+    else { await cloudPush({ force: true }); toast('ok', 'Ajustes de este aparato guardados en la cuenta'); }
+  } catch (e) {
+    if (!cloudSess()) cloudStatus(errText(e));
+    else cloudStatus(`No se pudo sincronizar: ${errText(e)}`);
+    toast('err', errText(e));
+  }
+}
+function cloudSignOut(quiet) {
+  clearTimeout(CL.timer);
+  for (const k of ['cloudSession', 'cloudSyncedAt', 'cloudDirty']) { try { localStorage.removeItem(`dsp-web:${k}`); } catch { /* nada */ } }
+  cloudRender();
+  if (!quiet) { cloudStatus('Sesión cerrada. Los ajustes siguen en este aparato.'); log('INFO', 'Sesión de la cuenta cerrada.'); }
+}
+function cloudRender() {
+  const s = cloudSess(), ok = cloudApi().ready();
+  $('cloud-logged-out').hidden = !!s;
+  $('cloud-logged-in').hidden = !s;
+  for (const id of ['cloud-login', 'cloud-signup', 'cloud-reset']) $(id).disabled = !ok;
+  if (s) $('cloud-who').textContent = `Sesión iniciada: ${s.email}`;
+  if (!ok) cloudStatus('La cuenta todavía no está activada en esta versión de la app.');
+  else if (!s) cloudStatus('Sin sesión: los ajustes solo están en este aparato.');
+}
+function initCloud() {
+  cloudRender();
+  $('cloud-login').addEventListener('click', () => cloudSignIn(false));
+  $('cloud-signup').addEventListener('click', () => cloudSignIn(true));
+  $('cloud-pass').addEventListener('keydown', (e) => { if (e.key === 'Enter') cloudSignIn(false); });
+  $('cloud-reset').addEventListener('click', async () => {
+    const email = $('cloud-email').value.trim();
+    if (!email) { toast('err', 'Escribe primero el correo'); return; }
+    try { await cloudApi().resetPassword(email); toast('ok', 'Te enviamos un correo para cambiar la contraseña'); cloudStatus(`Correo de cambio de contraseña enviado a ${email} (mira también en spam).`); }
+    catch (e) { toast('err', errText(e)); cloudStatus(errText(e)); }
+  });
+  $('cloud-sync').addEventListener('click', () => cloudSync(true));
+  $('cloud-logout').addEventListener('click', () => cloudSignOut(false));
+  $('cloud-delete').addEventListener('click', async () => {
+    if (!confirm('¿Eliminar la cuenta y todo lo guardado en la nube? Los ajustes de este aparato no se borran. No se puede deshacer.')) return;
+    try {
+      await cloudApi().deleteAccount(await cloudToken());
+      cloudSignOut(true); cloudStatus('Cuenta eliminada.'); toast('ok', 'Cuenta eliminada'); log('INFO', 'Cuenta eliminada.');
+    } catch (e) { toast('err', errText(e)); cloudStatus(`No se pudo eliminar: ${errText(e)}`); }
+  });
+  // Al salir de la app se sube lo pendiente.
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && gGet('cloudDirty', false) && cloudSess()) cloudPush(); });
+  if (cloudSess()) cloudSync();
 }
 
 // ---------------------------------------------------------------------------
@@ -451,7 +619,7 @@ function lsGet(k, def) {
   try { const v = localStorage.getItem(lsKey(k)); return v == null ? def : JSON.parse(v); } catch { return def; }
 }
 function lsSet(k, v) {
-  try { localStorage.setItem(lsKey(k), JSON.stringify(v)); return true; } catch { return false; }
+  try { localStorage.setItem(lsKey(k), JSON.stringify(v)); cloudTouch(lsKey(k)); return true; } catch { return false; }
 }
 
 const EQ = {
@@ -3216,6 +3384,7 @@ function init() {
   $('opt-write').addEventListener('change', (e) => { S.writeMode = e.target.value; log('INFO', `Modo de escritura: ${e.target.value}`); });
   $('btn-clear').addEventListener('click', () => { $('log').innerHTML = ''; S.log = []; GH.sent = 0; });
   initGh();
+  initCloud();
   $('btn-copy').addEventListener('click', async () => {
     try { await navigator.clipboard.writeText(exportText()); log('OK', 'Registro copiado al portapapeles.'); }
     catch { showExport(); log('INFO', 'No se pudo copiar automáticamente: el registro aparece en un cuadro de texto bajo el registro para copiarlo a mano.'); }

@@ -16,4 +16,9 @@ rm -rf android/app/src/main/res/mipmap-anydpi-v26
 for d in android/app/src/main/res/mipmap-*; do
   for f in ic_launcher.png ic_launcher_round.png ic_launcher_foreground.png; do [ -f "$d/$f" ] && cp ../desktop/icon.png "$d/$f"; done
 done
+# Número de versión (Google Play exige que suba en cada envío): VERSION_CODE lo pone Actions.
+if [ -n "${VERSION_CODE:-}" ]; then
+  sed -i -E "s/versionCode [0-9]+/versionCode ${VERSION_CODE}/; s/versionName \"[^\"]*\"/versionName \"1.0.${VERSION_CODE}\"/" android/app/build.gradle
+  grep -E "versionCode|versionName" android/app/build.gradle
+fi
 npx cap sync android
