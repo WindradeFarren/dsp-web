@@ -1647,6 +1647,21 @@ async function autoReconnect() {
     const d = (await navigator.bluetooth.getDevices()).find((x) => x.id === id);
     if (!d) return;
     log('INFO', `Reconectando a "${d.name || 'DSP'}"…`);
+    // Algunos navegadores (Bluefy) solo dejan conectar a un equipo recordado después de "verlo"
+    // anunciarse: se escucha hasta 8 s y se conecta en cuanto aparece.
+    if (d.watchAdvertisements) {
+      const seen = await new Promise((resolve) => {
+        const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+        const done = (v) => { clearTimeout(t); d.removeEventListener('advertisementreceived', onAdv); try { ctl?.abort(); } catch { /* nada */ } resolve(v); };
+        const onAdv = () => done(true);
+        const t = setTimeout(() => done(false), 8000);
+        d.addEventListener('advertisementreceived', onAdv);
+        Promise.resolve().then(() => d.watchAdvertisements(ctl ? { signal: ctl.signal } : undefined)).catch((e) => { log('INFO', `Sin escucha de anuncios (${errText(e)}).`); done(null); });
+      });
+      if (seen) log('INFO', 'DSP a la vista; conectando…');
+      else if (seen === false) log('INFO', 'No se vio el DSP anunciarse en 8 s; se intenta igual.');
+      if (S.server || S.device && S.device !== d) return;
+    }
     // Al abrir la web el Bluetooth del iPhone a veces aún no está listo y el primer intento falla
     // al instante: se reintenta unas veces antes de pedir que pulses "Conectar".
     for (let i = 0; i < 4; i++) {
