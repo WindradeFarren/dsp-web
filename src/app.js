@@ -16,7 +16,7 @@ import { msToCm, cmToMs, delaysFromDistances, pairOutputs } from './tuning.js';
 import { CARS, CAR_KEYS, headPos, speakerPos, distanceCm, fadeArea, fadeDb, fadeText } from './scene.js';
 import { SUB_PROFILES, CUSTOM_DEFAULT, CUSTOM_RANGE, subProfile, eqCap, safeSubPlan } from './subs.js';
 import { HELP } from './help.js';
-import { FIREBASE_CONFIG, createCloud, collectLocal, applyData, cloudSynced } from './cloud.js';
+import { FIREBASE_CONFIG, createCloud, collectLocal, applyData, cloudSynced, googleAuthUrl, parseGoogleReturn, jwtPayload, randomId } from './cloud.js';
 
 const $ = (id) => document.getElementById(id);
 const uuid16 = (n) => `0000${n.toString(16).padStart(4, '0')}-0000-1000-8000-00805f9b34fb`;
@@ -263,21 +263,52 @@ async function cloudSignIn(create) {
   cloudStatus(create ? 'Creando la cuenta…' : 'Entrando…');
   try {
     const s = await (create ? cloudApi().signUp(email, pass) : cloudApi().signIn(email, pass));
-    gSet('cloudSession', s); gSet('cloudSyncedAt', 0); gSet('cloudDirty', true);
     $('cloud-pass').value = '';
-    cloudRender();
-    log('OK', create ? 'Cuenta creada.' : 'Sesión iniciada en la cuenta.');
-    const r = create ? null : await cloudApi().pull(s);
-    if (!r) { await cloudPush({ force: true }); toast('ok', create ? 'Cuenta creada; ajustes guardados en la nube' : 'Sesión iniciada; ajustes guardados en la nube'); return; }
-    const local = Object.keys(collectLocal(localStorage)).length;
-    if (!local || confirm(`La cuenta tiene ajustes guardados desde ${r.device || 'otro aparato'} el ${fmtWhen(r.updatedAt)}.\n\n`
-      + 'Aceptar: recuperarlos (reemplazan los de este aparato).\nCancelar: guardar en la cuenta los de este aparato.')) cloudApply(r);
-    else { await cloudPush({ force: true }); toast('ok', 'Ajustes de este aparato guardados en la cuenta'); }
+    await cloudStart(s, create);
   } catch (e) {
     if (!cloudSess()) cloudStatus(errText(e));
     else cloudStatus(`No se pudo sincronizar: ${errText(e)}`);
     toast('err', errText(e));
   }
+}
+// Tras entrar (con contraseña o con Google): guarda la sesión y decide qué ajustes quedan.
+async function cloudStart(s, create) {
+  gSet('cloudSession', s); gSet('cloudSyncedAt', 0); gSet('cloudDirty', true);
+  cloudRender();
+  log('OK', create ? 'Cuenta creada.' : 'Sesión iniciada en la cuenta.');
+  const r = create ? null : await cloudApi().pull(s);
+  if (!r) { await cloudPush({ force: true }); toast('ok', create ? 'Cuenta creada; ajustes guardados en la nube' : 'Sesión iniciada; ajustes guardados en la nube'); return; }
+  const local = Object.keys(collectLocal(localStorage)).length;
+  if (!local || confirm(`La cuenta tiene ajustes guardados desde ${r.device || 'otro aparato'} el ${fmtWhen(r.updatedAt)}.\n\n`
+    + 'Aceptar: recuperarlos (reemplazan los de este aparato).\nCancelar: guardar en la cuenta los de este aparato.')) cloudApply(r);
+  else { await cloudPush({ force: true }); toast('ok', 'Ajustes de este aparato guardados en la cuenta'); }
+}
+// --- Entrar con Google (solo en el navegador) ---
+const googleAllowed = () => !navigator.bluetooth?.__native && !/Electron/.test(navigator.userAgent) && /^https?:$/.test(location.protocol);
+const googleRedirectUri = () => location.origin + location.pathname.replace(/index\.html$/, '');
+function cloudGoogleGo() {
+  if (S.device?.gatt?.connected && !confirm('Para entrar con Google la página va a Google y vuelve, y se corta la conexión con el DSP (puede que tengas que volver a conectar). Los cambios ya enviados al DSP no se pierden. ¿Continuar?')) return;
+  const state = randomId(), nonce = randomId();
+  gSet('cloudGoogle', { state, nonce, t: Date.now() });
+  cloudStatus('Abriendo Google…');
+  location.assign(googleAuthUrl({ clientId: cloudApi().config.googleClientId, redirectUri: googleRedirectUri(), state, nonce }));
+}
+// Al abrir la página: si viene de vuelta de Google, termina de entrar.
+async function cloudGoogleReturn() {
+  const r = parseGoogleReturn(location.hash);
+  if (!r) return false;
+  history.replaceState(null, '', location.pathname + location.search); // quita el token de la dirección
+  const want = gGet('cloudGoogle', null);
+  try { localStorage.removeItem('dsp-web:cloudGoogle'); } catch { /* nada */ }
+  const fail = (m) => { cloudStatus(m); toast('err', m); log('ERR', m); return true; };
+  if (r.error) return fail(r.error === 'access_denied' ? 'Inicio con Google cancelado.' : `Google no dejó entrar (${r.error}).`);
+  if (!want || want.state !== r.state || Date.now() - want.t > 15 * 60e3 || jwtPayload(r.idToken)?.nonce !== want.nonce) return fail('La respuesta de Google no corresponde a este intento. Vuelve a pulsar "Entrar con Google".');
+  cloudStatus('Entrando con Google…');
+  try {
+    const s = await cloudApi().signInGoogle(r.idToken, googleRedirectUri());
+    await cloudStart(s, s.isNew);
+  } catch (e) { fail(errText(e)); }
+  return true;
 }
 function cloudSignOut(quiet) {
   clearTimeout(CL.timer);
@@ -290,6 +321,7 @@ function cloudRender() {
   $('cloud-logged-out').hidden = !!s;
   $('cloud-logged-in').hidden = !s;
   for (const id of ['cloud-login', 'cloud-signup', 'cloud-reset']) $(id).disabled = !ok;
+  $('cloud-google-row').hidden = !(googleAllowed() && cloudApi().googleReady());
   if (s) $('cloud-who').textContent = `Sesión iniciada: ${s.email}`;
   if (!ok) cloudStatus('La cuenta todavía no está activada en esta versión de la app.');
   else if (!s) cloudStatus('Sin sesión: los ajustes solo están en este aparato.');
@@ -316,7 +348,8 @@ function initCloud() {
   });
   // Al salir de la app se sube lo pendiente.
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && gGet('cloudDirty', false) && cloudSess()) cloudPush(); });
-  if (cloudSess()) cloudSync();
+  $('cloud-google').addEventListener('click', cloudGoogleGo);
+  cloudGoogleReturn().then((done) => { if (!done && cloudSess()) cloudSync(); });
 }
 
 // ---------------------------------------------------------------------------

@@ -7,7 +7,35 @@
 // propio de este aparato o secreto (CLOUD_SKIP).
 
 // Proyecto de Firebase (la apiKey web de Firebase no es secreta: el acceso lo limitan las reglas).
-export const FIREBASE_CONFIG = { apiKey: 'AIzaSyD-QYMWIACPBCgYJofLA568lbGWnIxku1U', projectId: 'dsp-car-music' };
+// googleClientId: cliente OAuth web (Authentication → Google). Solo sirve en el navegador: Google no
+// deja iniciar sesión dentro de las apps (WebView de Android, Electron).
+export const FIREBASE_CONFIG = {
+  apiKey: 'AIzaSyD-QYMWIACPBCgYJofLA568lbGWnIxku1U',
+  projectId: 'dsp-car-music',
+  googleClientId: '509946440595-k6sj3lhqe0sil7ecrcntbg4darke3c6n.apps.googleusercontent.com',
+};
+
+// Inicio con Google por redirección (funciona también en Bluefy, donde las ventanas emergentes fallan):
+// la página va a Google y vuelve con #id_token=… en la dirección.
+export function googleAuthUrl({ clientId, redirectUri, state, nonce }) {
+  const p = new URLSearchParams({ client_id: clientId, redirect_uri: redirectUri, response_type: 'id_token', scope: 'openid email profile', state, nonce, prompt: 'select_account' });
+  return `https://accounts.google.com/o/oauth2/v2/auth?${p}`;
+}
+// Lee la vuelta de Google: null si la dirección no trae nada de Google.
+export function parseGoogleReturn(hash) {
+  const p = new URLSearchParams(String(hash || '').replace(/^#/, ''));
+  if (!p.has('id_token') && !p.has('error')) return null;
+  return { idToken: p.get('id_token') || '', state: p.get('state') || '', error: p.get('error') || '' };
+}
+// Contenido (sin verificar la firma: eso lo hace Firebase) de un JWT.
+export function jwtPayload(t) {
+  try {
+    const b = String(t).split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+    const bin = atob(b + '='.repeat((4 - (b.length % 4)) % 4));
+    return JSON.parse(new TextDecoder().decode(Uint8Array.from(bin, (ch) => ch.charCodeAt(0))));
+  } catch { return null; }
+}
+export const randomId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
 
 const PREFIX = 'dsp-web:';
 export const CLOUD_SKIP = /^(cloud|ghToken$|ghLast$|lastDevice$|micId$|tab$|opt-)/;
@@ -46,7 +74,9 @@ const AUTH_ERR = {
   INVALID_REFRESH_TOKEN: 'La sesión caducó. Vuelve a entrar.',
   USER_NOT_FOUND: 'La cuenta ya no existe.',
   CREDENTIAL_TOO_OLD_LOGIN_AGAIN: 'Por seguridad, cierra sesión y vuelve a entrar antes de eliminar la cuenta.',
-  OPERATION_NOT_ALLOWED: 'El proyecto de Firebase no tiene activado el acceso con correo y contraseña.',
+  OPERATION_NOT_ALLOWED: 'El proyecto de Firebase no tiene activado ese método de acceso.',
+  INVALID_IDP_RESPONSE: 'Google no confirmó el inicio de sesión. Inténtalo de nuevo.',
+  FEDERATED_USER_ID_ALREADY_LINKED: 'Esa cuenta de Google ya está unida a otra cuenta.',
 };
 export class CloudError extends Error {
   constructor(msg, code, status) { super(msg); this.code = code; this.status = status; }
@@ -94,9 +124,17 @@ export function createCloud({ config = FIREBASE_CONFIG, fetch: f = globalThis.fe
   }
 
   return {
+    config,
     ready,
     signUp: async (email, password) => sess(await call(idt('signUp'), { email, password, returnSecureToken: true })),
     signIn: async (email, password) => sess(await call(idt('signInWithPassword'), { email, password, returnSecureToken: true })),
+    googleReady: () => ready() && !!config.googleClientId,
+    // Con el id_token de Google crea la cuenta o entra (la primera vez la crea sola).
+    async signInGoogle(idToken, requestUri) {
+      const j = await call(idt('signInWithIdp'), { postBody: `id_token=${encodeURIComponent(idToken)}&providerId=google.com`, requestUri, returnSecureToken: true, returnIdpCredential: true });
+      if (j.needConfirmation || !j.idToken) throw new CloudError(`Ya hay una cuenta con ${j.email || 'ese correo'} y contraseña. Entra con la contraseña.`, 'NEED_CONFIRMATION');
+      return { ...sess(j), isNew: !!j.isNewUser };
+    },
     resetPassword: (email) => call(idt('sendOobCode'), { requestType: 'PASSWORD_RESET', email }),
     token,
     // Devuelve { data, updatedAt, device } o null si todavía no hay nada guardado.

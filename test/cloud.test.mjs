@@ -1,6 +1,6 @@
 // Prueba del módulo de cuenta (src/cloud.js) con un Firebase simulado.
 import assert from 'node:assert/strict';
-import { createCloud, collectLocal, applyData, cloudSynced, authMessage } from '../src/cloud.js';
+import { createCloud, collectLocal, applyData, cloudSynced, authMessage, googleAuthUrl, parseGoogleReturn, jwtPayload, randomId } from '../src/cloud.js';
 
 class Store {
   constructor(o = {}) { this.m = new Map(Object.entries(o)); }
@@ -94,6 +94,33 @@ await c.resetPassword('a@b.co');
 await c.deleteAccount(s3);
 assert.equal(docs.size, 0); assert.equal(users.size, 0);
 await assert.rejects(c.signIn('a@b.co', 'secreto1'), /incorrectos/);
+// Google: dirección de ida, lectura de la vuelta y entrada con el id_token
+const gu = new URL(googleAuthUrl({ clientId: 'CID', redirectUri: 'https://x.io/app/', state: 'S1', nonce: 'N1' }));
+assert.equal(gu.host, 'accounts.google.com');
+for (const [k, v] of Object.entries({ client_id: 'CID', redirect_uri: 'https://x.io/app/', response_type: 'id_token', state: 'S1', nonce: 'N1' })) assert.equal(gu.searchParams.get(k), v, k);
+assert.equal(parseGoogleReturn('#foo=1'), null);
+assert.equal(parseGoogleReturn(''), null);
+assert.deepEqual(parseGoogleReturn('#state=S1&error=access_denied'), { idToken: '', state: 'S1', error: 'access_denied' });
+const b64u = (o) => Buffer.from(JSON.stringify(o)).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const jwt = `${b64u({ alg: 'RS256' })}.${b64u({ nonce: 'N1', email: 'ñandú@gmail.com' })}.firma`;
+const back = parseGoogleReturn(`#state=S1&id_token=${jwt}&authuser=0`);
+assert.equal(back.state, 'S1'); assert.equal(back.idToken, jwt);
+assert.deepEqual(jwtPayload(jwt), { nonce: 'N1', email: 'ñandú@gmail.com' });
+assert.equal(jwtPayload('basura'), null);
+assert.match(randomId(), /^[0-9a-f]{32}$/);
+let idp = null;
+const gFetch = async (url, o) => {
+  idp = { url, body: JSON.parse(o.body) };
+  if (idp.body.postBody.includes('id_token=EXISTE')) return res(200, { needConfirmation: true, email: 'a@b.co' });
+  return res(200, { localId: 'g1', email: 'g@gmail.com', idToken: 'id-g1-1', refreshToken: 'rt-g1', expiresIn: '3600', isNewUser: true });
+};
+const gc = createCloud({ config: { apiKey: 'AK', projectId: 'PID', googleClientId: 'CID' }, fetch: gFetch, now: () => t });
+assert.ok(gc.googleReady()); assert.ok(!c.googleReady());
+const gs = await gc.signInGoogle('TOK', 'https://x.io/app/');
+assert.match(idp.url, /accounts:signInWithIdp\?key=AK$/);
+assert.equal(idp.body.postBody, 'id_token=TOK&providerId=google.com'); assert.equal(idp.body.requestUri, 'https://x.io/app/');
+assert.deepEqual(gs, { uid: 'g1', email: 'g@gmail.com', idToken: 'id-g1-1', refreshToken: 'rt-g1', exp: t + 3600e3, isNew: true });
+await assert.rejects(gc.signInGoogle('EXISTE', 'https://x.io/app/'), /Ya hay una cuenta con a@b\.co/);
 const down = createCloud({ config: { apiKey: 'AK', projectId: 'PID' }, fetch: async () => { throw new TypeError('Failed to fetch'); } });
 await assert.rejects(down.signIn('a@b.co', 'x'), /Sin conexión/);
 console.log('cloud: OK');
