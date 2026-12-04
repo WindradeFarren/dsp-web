@@ -83,6 +83,9 @@ const curve = (fn) => FREQS31.map((f) => round1(fn(Math.log10(f))));
 const bump = (x, c, w, g) => g * Math.exp(-(((x - c) / w) ** 2));
 export const STARTER_CURVES = {
   flat: { name: 'Plano', gains: FREQS31.map(() => 0) },
+  // Punto de partida para muchos géneros en un auto: graves firmes sin inflar, sin "caja" en
+  // 160–250 Hz, presencia suave (menos dureza en 3 kHz) y un poco de aire arriba.
+  versatile: { name: 'Versátil (auto)', gains: curve((x) => 2.5 / (1 + Math.exp((x - 1.9) / 0.06)) - bump(x, 2.25, 0.12, 2) - bump(x, 3.5, 0.12, 1.5) + bump(x, 4.1, 0.12, 1)) },
   loudness: { name: 'Loudness suave', gains: curve((x) => bump(x, 1.7, 0.35, 4) + bump(x, 4.1, 0.3, 2.5)) },
   vocal: { name: 'Voces claras', gains: curve((x) => bump(x, 3.4, 0.25, 3) - bump(x, 2.4, 0.25, 1.5)) },
   bass: { name: 'Más graves', gains: curve((x) => bump(x, 1.75, 0.3, 5)) },

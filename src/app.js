@@ -103,13 +103,17 @@ async function ghUpload(reason = 'manual') {
   if (!manual && end <= GH.sent) return true;
   if (GH.busy) return false;
   GH.busy = true; clearTimeout(GH.timer); GH.first = 0;
+  // Se da por enviado antes de esperar: al pasar a otra app el iPhone congela la página y la
+  // respuesta puede no llegar nunca aunque el archivo sí se suba (si no, se repetían las líneas).
+  const prevSent = GH.sent;
+  GH.sent = end;
   ghStatus('Subiendo…');
   if (manual) toast('busy', 'Subiendo el registro a GitHub…', 20000);
   const d = new Date(), p2 = (n) => String(n).padStart(2, '0');
   const day = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`, hms = `${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}`;
   const path = `logs/${day}/${hms}-${GH.session}-${reason}.txt`;
   try {
-    const body = JSON.stringify({ message: `Registro ${day} ${hms} (${reason})`, content: b64utf8(exportText(GH.sent, end)) });
+    const body = JSON.stringify({ message: `Registro ${day} ${hms} (${reason})`, content: b64utf8(exportText(prevSent, end)) });
     const r = await fetch(`https://api.github.com/repos/${c.repo}/contents/${path}`, {
       method: 'PUT', body, keepalive: reason === 'salida' && body.length < 60000,
       headers: { Authorization: `Bearer ${c.token}`, Accept: 'application/vnd.github+json', 'Content-Type': 'application/json' },
@@ -121,14 +125,14 @@ async function ghUpload(reason = 'manual') {
           : r.status === 403 ? 'el token no tiene permiso de escritura (Contents: Read and write)' : j.message || '';
       throw new Error(`${r.status}: ${why}`);
     }
-    GH.sent = end;
     gSet('ghLast', d.getTime());
     ghStatus(`Último envío: ${d.toLocaleTimeString('es', { hour12: false })} · ${path}`);
     if (manual) { toast('ok', 'Registro subido a GitHub'); log('OK', `Registro subido a GitHub: ${path}`); GH.sent = S.log.length; }
     return true;
   } catch (e) {
+    if (GH.sent === end) GH.sent = prevSent; // se vuelve a intentar con esas líneas
     ghStatus(`No se pudo subir: ${errText(e)}`);
-    if (manual) { toast('err', 'No se pudo subir a GitHub'); log('WARN', `GitHub: ${errText(e)}`); GH.sent = Math.min(GH.sent, end); }
+    if (manual) { toast('err', 'No se pudo subir a GitHub'); log('WARN', `GitHub: ${errText(e)}`); }
     return false;
   } finally { GH.busy = false; }
 }
