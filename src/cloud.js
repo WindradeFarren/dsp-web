@@ -7,7 +7,7 @@
 // propio de este aparato o secreto (CLOUD_SKIP).
 
 // Proyecto de Firebase (la apiKey web de Firebase no es secreta: el acceso lo limitan las reglas).
-export const FIREBASE_CONFIG = { apiKey: '', projectId: '' };
+export const FIREBASE_CONFIG = { apiKey: 'AIzaSyD-QYMWIACPBCgYJofLA568lbGWnIxku1U', projectId: 'dsp-car-music' };
 
 const PREFIX = 'dsp-web:';
 export const CLOUD_SKIP = /^(cloud|ghToken$|ghLast$|lastDevice$|micId$|tab$|opt-)/;
