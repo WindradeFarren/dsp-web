@@ -1625,7 +1625,7 @@ const HELP = {
   eqview: { t: 'Qué ecualizar', b: '<p><b>General</b>: una sola curva que se aplica a todas las salidas, cada una solo en las frecuencias de su tipo de parlante (por ejemplo, a un tweeter no le llegan los cambios de 60 Hz).</p><p><b>Salida N</b>: ajuste propio de una salida, que se suma al general. Sirve para corregir un parlante concreto.</p>' },
   eqmode: { t: 'Modo de arrastre', b: '<p><b>Cuerda</b>: al arrastrar un punto, los vecinos lo acompañan suavemente (curvas naturales). El ancho decide cuántos vecinos se mueven.</p><p><b>Una banda</b>: solo se mueve el punto que tocas.</p>' },
   eqparam: { t: 'Frecuencia y Q de la banda', b: '<p>Cada una de las 31 bandas del DSP es un filtro que puedes mover:</p><p><b>Frecuencia</b>: el centro del filtro. Muévelo para apuntar exactamente a un pico o un hueco.</p><p><b>Q</b>: el ancho. Q alto (8–15) = filtro estrecho, para corregir un pico concreto; Q bajo (0,5–2) = cambio amplio y suave.</p><p>En la vista General el cambio se aplica a esa banda en todas las salidas. "Restablecer" vuelve a la frecuencia y Q de fábrica.</p>' },
-  cuenta: { t: 'Cuenta', b: '<p>Con una cuenta (correo y contraseña, o Google en el navegador) la app guarda en la nube todo lo que guarda en este aparato: curvas de EQ con nombre, espacios de ajustes, perfil del subwoofer, mapa del auto, preferencias y la clave del servidor de registros.</p><p>Al <b>reinstalar</b> la app o usar <b>otro teléfono</b>, entra con la misma cuenta y elige <i>recuperarlos</i>. Los cambios se guardan solos unos segundos después de hacerlos y al salir de la app.</p><p>Si dos aparatos cambian cosas a la vez, la app pregunta cuáles conservar.</p><p><b>Entrar con Google</b> solo está en la página web (Chrome, Edge, Bluefy): la página va a Google y vuelve. En las apps de Android y Windows usa correo y contraseña. Si ya creaste una cuenta con contraseña con ese mismo correo, sigue entrando con la contraseña.</p><p>No se guardan: el token de GitHub, el último DSP conectado ni el micrófono elegido. Los ajustes que viven dentro del DSP (lo que suena ahora) están en el propio DSP; para tenerlos también en la nube, guárdalos en un espacio de <i>Mis ajustes</i>.</p><p><b>Eliminar cuenta</b> borra la cuenta y lo guardado en la nube; lo de este aparato se queda.</p>' },
+  cuenta: { t: 'Cuenta', b: '<p>Con una cuenta (correo y contraseña, o Google) la app guarda en la nube todo lo que guarda en este aparato: curvas de EQ con nombre, espacios de ajustes, perfil del subwoofer, mapa del auto, preferencias y la clave del servidor de registros.</p><p>Al <b>reinstalar</b> la app o usar <b>otro teléfono</b>, entra con la misma cuenta y elige <i>recuperarlos</i>. Los cambios se guardan solos unos segundos después de hacerlos y al salir de la app.</p><p>Si dos aparatos cambian cosas a la vez, la app pregunta cuáles conservar.</p><p><b>Entrar con Google</b> está en la página web (Chrome, Edge, Bluefy: la página va a Google y vuelve) y en la app de Android (elige la cuenta de Google del teléfono). En la app de Windows usa correo y contraseña. Si ya creaste una cuenta con contraseña con ese mismo correo, sigue entrando con la contraseña.</p><p>No se guardan: el token de GitHub, el último DSP conectado ni el micrófono elegido. Los ajustes que viven dentro del DSP (lo que suena ahora) están en el propio DSP; para tenerlos también en la nube, guárdalos en un espacio de <i>Mis ajustes</i>.</p><p><b>Eliminar cuenta</b> borra la cuenta y lo guardado en la nube; lo de este aparato se queda.</p>' },
   github: { t: 'Registros en GitHub', b: '<p>Sube el diagnóstico (estado del DSP y registro de órdenes) como archivo de texto a la carpeta <b>logs/</b> de un repositorio de GitHub. Así se puede revisar desde allí sin copiar y pegar.</p><p><b>Servidor de registros</b> (recomendado): un pequeño servidor (Cloudflare Worker) guarda el token de GitHub; en la app solo se escribe su dirección y una <b>clave corta</b>. Sirve para todas las apps (web, Android, Windows) sin repartir el token. Ver <i>docs/SERVIDOR-REGISTROS.md</i>.</p><p><b>GitHub directo</b>: la app sube con un token propio.</p><p><b>Repositorio</b>: mejor uno <b>privado</b> solo para esto (por ejemplo <i>usuario/dsp-logs</i>); en uno público cualquiera podría leer los registros.</p><p><b>Token</b>: en GitHub → Settings → Developer settings → Personal access tokens → <i>Fine-grained tokens</i> → Generate. En "Repository access" elige solo ese repositorio y en "Permissions" pon <b>Contents: Read and write</b>. El token se guarda únicamente en este teléfono.</p><p><b>Subir solo</b>: sube lo nuevo tras 90 s sin actividad (como mucho cada 10 min) y al salir de la web. Cada archivo lleva solo las líneas nuevas desde el envío anterior.</p>' },
   eqpresets: { t: 'Mis ecualizaciones', b: '<p>En la vista <b>General</b>: curvas del EQ general. Con una <b>salida</b> elegida arriba: curvas del ajuste propio de esa salida, con sugerencias según su tipo de parlante (tweeter, medio-grave, sub…). Se guardan con nombre en este teléfono, sin límite de cantidad.</p><p>Al poner una curva en una salida enlazada, también se copia a su pareja. Si no te gusta, usa <b>Deshacer</b>.</p><p>Puedes importar archivos de Equalizer APO, REW, AutoEq (GraphicEQ o paramétrico) o CSV, y exportar en formato GraphicEQ para compartir.</p>' },
   autoeq: { t: 'Ecualización automática', b: '<p>Mide con el micrófono cómo suena el auto con ruido rosa y propone una curva para acercarse a la curva objetivo.</p><p><b>Micrófono:</b> por defecto se usa el del teléfono, no el del auto (CarPlay o Bluetooth), que suele ser de baja calidad. Toca <b>Ver micrófonos</b> para elegir otro. Algunas versiones de iOS no dejan elegir mientras CarPlay está conectado; la línea "Micrófono:" que aparece tras medir dice cuál se usó.</p><p>Es una ayuda para empezar: revisa la propuesta antes de aplicarla y ajusta a oído.</p>' },
@@ -2092,10 +2092,35 @@ async function cloudStart(s, create) {
     + 'Aceptar: recuperarlos (reemplazan los de este aparato).\nCancelar: guardar en la cuenta los de este aparato.')) cloudApply(r);
   else { await cloudPush({ force: true }); toast('ok', 'Ajustes de este aparato guardados en la cuenta'); }
 }
-// --- Entrar con Google (solo en el navegador) ---
-const googleAllowed = () => !navigator.bluetooth?.__native && !/Electron/.test(navigator.userAgent) && /^https?:$/.test(location.protocol);
+// --- Entrar con Google: en el navegador por redirección; en la app de Android con el plugin
+// nativo GoogleSignIn (android-shell/native). En Windows (Electron) todavía no.
+const googleNative = () => {
+  const cap = window.Capacitor;
+  if (!cap?.isNativePlatform?.()) return null;
+  return cap.Plugins?.GoogleSignIn || (window.capacitorExports?.registerPlugin || cap.registerPlugin)?.('GoogleSignIn') || null;
+};
+const googleAllowed = () => !!googleNative() || (!window.Capacitor?.isNativePlatform?.() && !/Electron/.test(navigator.userAgent) && /^https?:$/.test(location.protocol));
 const googleRedirectUri = () => location.origin + location.pathname.replace(/index\.html$/, '');
+const GOOGLE_NATIVE_ERR = {
+  CANCELED: 'Inicio con Google cancelado.',
+  NO_CREDENTIAL: 'No hay ninguna cuenta de Google disponible en este teléfono (o la app no está registrada en Google Cloud).',
+};
+async function cloudGoogleNative(plugin) {
+  const nonce = randomId();
+  cloudStatus('Abriendo Google…');
+  try {
+    let r;
+    try { r = await plugin.signIn({ clientId: cloudApi().config.googleClientId, nonce }); }
+    catch (e) { throw new Error(GOOGLE_NATIVE_ERR[e.code] || `Google no dejó entrar: ${e.message || e}`); }
+    if (jwtPayload(r.idToken)?.nonce !== nonce) throw new Error('La respuesta de Google no corresponde a este intento.');
+    cloudStatus('Entrando con Google…');
+    const s = await cloudApi().signInGoogle(r.idToken, 'http://localhost');
+    await cloudStart(s, s.isNew);
+  } catch (e) { const m = errText(e); cloudStatus(m); toast('err', m); log('ERR', m); }
+}
 function cloudGoogleGo() {
+  const plugin = googleNative();
+  if (plugin) return cloudGoogleNative(plugin);
   if (S.device?.gatt?.connected && !confirm('Para entrar con Google la página va a Google y vuelve, y se corta la conexión con el DSP (puede que tengas que volver a conectar). Los cambios ya enviados al DSP no se pierden. ¿Continuar?')) return;
   const state = randomId(), nonce = randomId();
   gSet('cloudGoogle', { state, nonce, t: Date.now() });

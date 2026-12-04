@@ -32,11 +32,17 @@ clave a las APIs *Identity Toolkit*, *Token Service* y *Cloud Firestore*.
 ## 3. Correo de cambio de contraseña
 Authentication → **Plantillas** → *Restablecimiento de contraseña*: elegir idioma **español**.
 
-## 4. Entrar con Google (solo la página web)
-Google no deja iniciar sesión dentro de las apps empaquetadas (WebView de Android, Electron), así
-que el botón **Entrar con Google** solo aparece en el navegador (Chrome, Edge, Bluefy). La página va
-a Google y vuelve con `#id_token=…`; la app comprueba `state` y `nonce`, quita el token de la
-dirección y entra en Firebase con `accounts:signInWithIdp`.
+## 4. Entrar con Google (página web y app de Android)
+Google no deja iniciar sesión dentro de un WebView ni de Electron:
+- **Navegador** (Chrome, Edge, Bluefy): la página va a Google y vuelve con `#id_token=…`; la app
+  comprueba `state` y `nonce`, quita el token de la dirección y entra en Firebase con `accounts:signInWithIdp`.
+- **Android**: plugin propio `GoogleSignIn` (`android-shell/native/`, Credential Manager) que pide la
+  cuenta del teléfono y devuelve el `id_token` (destinatario: el cliente **web**); después, lo mismo.
+  Google solo lo acepta si en Google Cloud existe un cliente OAuth **Android** con el paquete
+  `io.github.windradefarren.dspweb` y la **SHA-1 de la clave que firma la app**: la de subida
+  (APK de Releases) y, al publicar en Play, también la de *Play App Signing* (Play Console →
+  Integridad de la app). Sin eso el error es `NO_CREDENTIAL` o "Developer console is not set up correctly".
+- **Windows**: todavía no (solo correo y contraseña).
 
 1. Authentication → **Método de acceso → Google → Habilitar**. El **ID de cliente web** que muestra
    va en `googleClientId` de `FIREBASE_CONFIG` (`src/cloud.js`).

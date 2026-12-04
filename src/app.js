@@ -283,10 +283,35 @@ async function cloudStart(s, create) {
     + 'Aceptar: recuperarlos (reemplazan los de este aparato).\nCancelar: guardar en la cuenta los de este aparato.')) cloudApply(r);
   else { await cloudPush({ force: true }); toast('ok', 'Ajustes de este aparato guardados en la cuenta'); }
 }
-// --- Entrar con Google (solo en el navegador) ---
-const googleAllowed = () => !navigator.bluetooth?.__native && !/Electron/.test(navigator.userAgent) && /^https?:$/.test(location.protocol);
+// --- Entrar con Google: en el navegador por redirección; en la app de Android con el plugin
+// nativo GoogleSignIn (android-shell/native). En Windows (Electron) todavía no.
+const googleNative = () => {
+  const cap = window.Capacitor;
+  if (!cap?.isNativePlatform?.()) return null;
+  return cap.Plugins?.GoogleSignIn || (window.capacitorExports?.registerPlugin || cap.registerPlugin)?.('GoogleSignIn') || null;
+};
+const googleAllowed = () => !!googleNative() || (!window.Capacitor?.isNativePlatform?.() && !/Electron/.test(navigator.userAgent) && /^https?:$/.test(location.protocol));
 const googleRedirectUri = () => location.origin + location.pathname.replace(/index\.html$/, '');
+const GOOGLE_NATIVE_ERR = {
+  CANCELED: 'Inicio con Google cancelado.',
+  NO_CREDENTIAL: 'No hay ninguna cuenta de Google disponible en este teléfono (o la app no está registrada en Google Cloud).',
+};
+async function cloudGoogleNative(plugin) {
+  const nonce = randomId();
+  cloudStatus('Abriendo Google…');
+  try {
+    let r;
+    try { r = await plugin.signIn({ clientId: cloudApi().config.googleClientId, nonce }); }
+    catch (e) { throw new Error(GOOGLE_NATIVE_ERR[e.code] || `Google no dejó entrar: ${e.message || e}`); }
+    if (jwtPayload(r.idToken)?.nonce !== nonce) throw new Error('La respuesta de Google no corresponde a este intento.');
+    cloudStatus('Entrando con Google…');
+    const s = await cloudApi().signInGoogle(r.idToken, 'http://localhost');
+    await cloudStart(s, s.isNew);
+  } catch (e) { const m = errText(e); cloudStatus(m); toast('err', m); log('ERR', m); }
+}
 function cloudGoogleGo() {
+  const plugin = googleNative();
+  if (plugin) return cloudGoogleNative(plugin);
   if (S.device?.gatt?.connected && !confirm('Para entrar con Google la página va a Google y vuelve, y se corta la conexión con el DSP (puede que tengas que volver a conectar). Los cambios ya enviados al DSP no se pierden. ¿Continuar?')) return;
   const state = randomId(), nonce = randomId();
   gSet('cloudGoogle', { state, nonce, t: Date.now() });
