@@ -32,6 +32,22 @@ clave a las APIs *Identity Toolkit*, *Token Service* y *Cloud Firestore*.
 ## 3. Correo de cambio de contraseña
 Authentication → **Plantillas** → *Restablecimiento de contraseña*: elegir idioma **español**.
 
+## 4. Entrar con Google (solo la página web)
+Google no deja iniciar sesión dentro de las apps empaquetadas (WebView de Android, Electron), así
+que el botón **Entrar con Google** solo aparece en el navegador (Chrome, Edge, Bluefy). La página va
+a Google y vuelve con `#id_token=…`; la app comprueba `state` y `nonce`, quita el token de la
+dirección y entra en Firebase con `accounts:signInWithIdp`.
+
+1. Authentication → **Método de acceso → Google → Habilitar**. El **ID de cliente web** que muestra
+   va en `googleClientId` de `FIREBASE_CONFIG` (`src/cloud.js`).
+2. Authentication → Configuración → **Dominios autorizados**: `windradefarren.github.io`.
+3. Google Cloud Console → APIs y servicios → Credenciales → *Web client (auto created by Google Service)*:
+   - URI de redireccionamiento: `https://windradefarren.github.io/dsp-web/`
+   - Orígenes de JavaScript: `https://windradefarren.github.io`
+
+Si ya existe una cuenta con contraseña con el mismo correo, Firebase no las une sola: la app avisa
+y hay que entrar con la contraseña.
+
 ## Cómo funciona
 - Documento `users/{uid}` con `data` (texto JSON con las claves `dsp-web:*` del aparato),
   `updatedAt`, `device` y `version`.
