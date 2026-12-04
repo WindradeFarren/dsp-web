@@ -1,2 +1,6 @@
 node_modules/
 dist/*.png
+desktop/dist/
+desktop/app/
+android-shell/www/
+android-shell/android/

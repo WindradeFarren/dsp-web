@@ -1,0 +1,11 @@
+{
+  "name": "dsp-car-music-android",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "@capacitor-community/bluetooth-le": "8.4.0",
+    "@capacitor/android": "8.6.3",
+    "@capacitor/cli": "8.6.3",
+    "@capacitor/core": "8.6.3"
+  }
+}

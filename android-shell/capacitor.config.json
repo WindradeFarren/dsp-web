@@ -1,0 +1,11 @@
+{
+  "appId": "io.github.windradefarren.dspweb",
+  "appName": "DSP Car Music",
+  "webDir": "www",
+  "android": { "allowMixedContent": false },
+  "plugins": {
+    "BluetoothLe": {
+      "displayStrings": { "scanning": "Buscando el DSP…", "cancel": "Cancelar", "availableDevices": "Dispositivos encontrados", "noDeviceFound": "No se encontró el DSP" }
+    }
+  }
+}

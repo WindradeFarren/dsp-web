@@ -580,6 +580,157 @@ button.solo { padding: 6px 12px; font-size: 14px; }
 <div class="loupe" id="loupe" hidden aria-hidden="true"><div class="loupe-tag">AJUSTE FINO</div><div class="loupe-val" id="loupe-val"></div><div class="loupe-ruler" id="loupe-ruler"></div></div>
 
 <script type="module">
+// Puente para la app de Android (Capacitor): su WebView no trae Web Bluetooth, así que aquí se
+// crea un navigator.bluetooth mínimo sobre el plugin nativo @capacitor-community/bluetooth-le.
+// Solo implementa lo que usa la app. En un navegador normal no hace nada.
+(function installNativeBle() {
+  const cap = typeof window !== 'undefined' ? window.Capacitor : null;
+  if (!cap || !(cap.isNativePlatform?.() ?? cap.isNative) || (typeof navigator !== 'undefined' && navigator.bluetooth)) return;
+  const reg = window.capacitorExports?.registerPlugin || cap.registerPlugin;
+  const BLE = cap.Plugins?.BluetoothLe || (reg ? reg('BluetoothLe') : null);
+  if (!BLE) return;
+
+  const full = (u) => {
+    if (typeof u === 'number') return `0000${u.toString(16).padStart(4, '0')}-0000-1000-8000-00805f9b34fb`;
+    const s = String(u).toLowerCase();
+    return /^[0-9a-f]{4}$/.test(s) ? `0000${s}-0000-1000-8000-00805f9b34fb` : s;
+  };
+  const toHex = (buf) => {
+    const b = buf instanceof Uint8Array ? buf : ArrayBuffer.isView(buf) ? new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength) : new Uint8Array(buf);
+    let s = '';
+    for (const x of b) s += x.toString(16).padStart(2, '0');
+    return s;
+  };
+  const fromHex = (v) => {
+    if (v instanceof DataView) return v;
+    const h = String(v || '').replace(/[^0-9a-f]/gi, '');
+    const b = new Uint8Array(h.length >> 1);
+    for (let i = 0; i < b.length; i++) b[i] = parseInt(h.substr(i * 2, 2), 16);
+    return new DataView(b.buffer);
+  };
+  let ready = null;
+  const init = () => (ready ||= BLE.initialize({ androidNeverForLocation: true }).catch((e) => { ready = null; throw e; }));
+  const devices = new Map();
+
+  class Emitter {
+    constructor() { this._l = {}; }
+    addEventListener(t, f) { (this._l[t] ||= new Set()).add(f); }
+    removeEventListener(t, f) { this._l[t]?.delete(f); }
+    _emit(t, ev) { for (const f of this._l[t] || []) { try { f(ev); } catch (e) { console.error(e); } } }
+  }
+
+  class Characteristic extends Emitter {
+    constructor(dev, svc, c) {
+      super();
+      this._dev = dev; this.service = svc; this.uuid = full(c.uuid);
+      this.properties = { ...c.properties };
+      this.value = null; this._sub = null;
+    }
+    _args(extra) { return { deviceId: this._dev.id, service: this.service.uuid, characteristic: this.uuid, ...extra }; }
+    async writeValueWithoutResponse(buf) { await BLE.writeWithoutResponse(this._args({ value: toHex(buf) })); }
+    async writeValueWithResponse(buf) { await BLE.write(this._args({ value: toHex(buf) })); }
+    async writeValue(buf) { return this.properties.write ? this.writeValueWithResponse(buf) : this.writeValueWithoutResponse(buf); }
+    async readValue() { const r = await BLE.read(this._args()); this.value = fromHex(r.value); return this.value; }
+    async startNotifications() {
+      if (!this._sub) {
+        const key = `notification|${this._dev.id}|${this.service.uuid}|${this.uuid}`;
+        this._sub = await BLE.addListener(key, (r) => {
+          this.value = fromHex(r?.value);
+          this._emit('characteristicvaluechanged', { target: this, type: 'characteristicvaluechanged' });
+        });
+      }
+      await BLE.startNotifications(this._args());
+      return this;
+    }
+    async stopNotifications() {
+      try { await BLE.stopNotifications(this._args()); } finally { await this._sub?.remove?.(); this._sub = null; }
+      return this;
+    }
+  }
+
+  class Service {
+    constructor(dev, s) { this.device = dev; this.uuid = full(s.uuid); this.isPrimary = true; this._chars = (s.characteristics || []).map((c) => new Characteristic(dev, this, c)); }
+    async getCharacteristics() { return this._chars.slice(); }
+    async getCharacteristic(u) {
+      const c = this._chars.find((x) => x.uuid === full(u));
+      if (!c) throw new DOMException(`No existe la característica ${full(u)}`, 'NotFoundError');
+      return c;
+    }
+  }
+
+  class Server {
+    constructor(dev) { this.device = dev; this.connected = false; this._services = []; }
+    async connect() {
+      await init();
+      const d = this.device;
+      if (!d._discSub) {
+        d._discSub = await BLE.addListener(`disconnected|${d.id}`, () => {
+          if (!this.connected) return; // ya avisado por disconnect()
+          this.connected = false;
+          d._emit('gattserverdisconnected', { target: d, type: 'gattserverdisconnected' });
+        });
+      }
+      await BLE.connect({ deviceId: d.id, timeout: 12000 });
+      this.connected = true;
+      const r = await BLE.getServices({ deviceId: d.id });
+      this._services = (r?.services || []).map((s) => new Service(d, s));
+      return this;
+    }
+    disconnect() {
+      if (!this.connected) return;
+      this.connected = false;
+      BLE.disconnect({ deviceId: this.device.id }).catch(() => {});
+      this.device._emit('gattserverdisconnected', { target: this.device, type: 'gattserverdisconnected' });
+    }
+    async getPrimaryService(u) {
+      const s = this._services.find((x) => x.uuid === full(u));
+      if (!s) throw new DOMException(`El dispositivo no tiene el servicio ${full(u)}`, 'NotFoundError');
+      return s;
+    }
+    async getPrimaryServices() { return this._services.slice(); }
+  }
+
+  class Device extends Emitter {
+    constructor(id, name) { super(); this.id = id; this.name = name || ''; this.gatt = new Server(this); }
+  }
+  const deviceFor = (id, name) => {
+    let d = devices.get(id);
+    if (!d) { d = new Device(id, name); devices.set(id, d); } else if (name) d.name = name;
+    return d;
+  };
+
+  navigator.bluetooth = {
+    __native: true,
+    async getAvailability() { try { await init(); return (await BLE.isEnabled()).value; } catch { return false; } },
+    async requestDevice(opts = {}) {
+      await init();
+      try { const en = await BLE.isEnabled(); if (!en.value) await BLE.requestEnable(); } catch { /* sigue */ }
+      const req = {};
+      if (!opts.acceptAllDevices) {
+        const pref = (opts.filters || []).map((f) => f.namePrefix).find(Boolean);
+        const name = (opts.filters || []).map((f) => f.name).find(Boolean);
+        if (pref) req.namePrefix = pref;
+        else if (name) req.name = name;
+        else {
+          const svcs = (opts.filters || []).flatMap((f) => f.services || []).map(full);
+          if (svcs.length) req.services = svcs;
+        }
+      }
+      let r;
+      try { r = await BLE.requestDevice(req); } catch (e) {
+        throw new DOMException(String(e?.message || e || 'Cancelado'), /cancel|no device/i.test(String(e?.message)) ? 'NotFoundError' : 'NetworkError');
+      }
+      return deviceFor(r.deviceId, r.name);
+    },
+    // El último DSP usado se guarda por la app (id = dirección MAC en Android): se puede reconectar sin buscar.
+    async getDevices() {
+      let id = null;
+      try { id = localStorage.getItem('dsp-web:lastDevice'); } catch { /* nada */ }
+      return id ? [deviceFor(id, devices.get(id)?.name || 'Car Music(BLE)')] : [];
+    },
+  };
+})();
+
 // Generado a partir de assets/devs_app.xml y del recurso DevSrcList de la app original.
 const MODELS = {"61698": {"name": "AK1216", "outputs": 16, "inputs": 22, "eqBands": 31, "eqFreqs": [20, 25, 31, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000], "inSrc": [0, 1, 2, 3, 4, 5, 6, 8], "inputNames": ["HiLevel 1", "HiLevel 2", "HiLevel 3", "HiLevel 4", "HiLevel 5", "HiLevel 6", "AUX 1", "AUX 2", "AUX 3", "AUX 4", "AUX 5", "AUX 6", "Bluetooth L", "Bluetooth R", "Player L", "Player R", "TypeC L", "TypeC R", "S/PDIF L", "S/PDIF R", "COAX L", "COAX R"]}, "61697": {"name": "AK0608", "outputs": 8, "inputs": 12, "eqBands": 31, "eqFreqs": [20, 25, 31, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000], "inSrc": [0, 1, 2, 3, 4, 6], "inputNames": ["HiLevel 1", "HiLevel 2", "HiLevel 3", "HiLevel 4", "AUX 1", "AUX 2", "Bluetooth L", "Bluetooth R", "Player L", "Player R", "S/PDIF L", "S/PDIF R"]}, "61699": {"name": "AK68C", "outputs": 8, "inputs": 18, "eqBands": 31, "eqFreqs": [20, 25, 31, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000], "inSrc": [0, 1, 2, 3, 6, 7], "inputNames": ["HiLevel 1", "HiLevel 2", "HiLevel 3", "HiLevel 4", "HiLevel 5", "HiLevel 6", "AUX 1", "AUX 2", "Bluetooth L", "Bluetooth R", "S/PDIF L", "S/PDIF R", "LowLevel 1", "LowLevel 2", "LowLevel 3", "LowLevel 4", "LowLevel 5", "LowLevel 6"]}, "61700": {"name": "AKF8", "outputs": 8, "inputs": 12, "eqBands": 31, "eqFreqs": [20, 25, 31, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000], "inSrc": [0, 1, 3, 4, 6], "inputNames": ["HiLevel/AUX 1", "HiLevel/AUX 2", "HiLevel/AUX 3", "HiLevel/AUX 4", "HiLevel/AUX 5", "HiLevel/AUX 6", "Bluetooth L", "Bluetooth R", "Player L", "Player R", "S/PDIF L", "S/PDIF R"]}, "61701": {"name": "AK610", "outputs": 10, "inputs": 14, "eqBands": 31, "eqFreqs": [20, 25, 31, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000], "inSrc": [0, 1, 3, 4, 6, 8], "inputNames": ["HiLevel/AUX 1", "HiLevel/AUX 2", "HiLevel/AUX 3", "HiLevel/AUX 4", "HiLevel/AUX 5", "HiLevel/AUX 6", "Bluetooth L", "Bluetooth R", "Player L", "Player R", "S/PDIF L", "S/PDIF R", "COAX L", "COAX R"]}, "61702": {"name": "AK608BS", "outputs": 8, "inputs": 14, "eqBands": 31, "eqFreqs": [20, 25, 31, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000], "inSrc": [0, 1, 2, 3, 4, 6, 8], "inputNames": ["HiLevel 1", "HiLevel 2", "HiLevel 3", "HiLevel 4", "AUX 1", "AUX 2", "Bluetooth L", "Bluetooth R", "Player L", "Player R", "S/PDIF L", "S/PDIF R", "COAX L", "COAX R"]}, "61703": {"name": "AK810", "outputs": 10, "inputs": 14, "eqBands": 31, "eqFreqs": [20, 25, 31, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000], "inSrc": [0, 1, 2, 3, 4, 6], "inputNames": ["HiLevel1", "HiLevel 2", "HiLevel 3", "HiLevel 4", "HiLevel 5", "HiLevel 6", "AUX 1", "AUX 2", "Bluetooth L", "Bluetooth R", "Player L", "Player R", "S/PDIF L", "S/PDIF R"]}, "61704": {"name": "AK610P", "outputs": 10, "inputs": 16, "eqBands": 31, "eqFreqs": [20, 25, 31, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000], "inSrc": [0, 1, 2, 3, 4, 6, 8], "inputNames": ["HiLevel 1", "HiLevel 2", "HiLevel 3", "HiLevel 4", "HiLevel 5", "HiLevel 6", "AUX 1", "AUX 2", "Bluetooth L", "Bluetooth R", "Player L", "Player R", "S/PDIF L", "S/PDIF R", "COAX L", "COAX R"]}, "61705": {"name": "AK810BS", "outputs": 10, "inputs": 18, "eqBands": 31, "eqFreqs": [20, 25, 31, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000], "inSrc": [0, 1, 2, 3, 4, 6, 8], "inputNames": ["HiLevel 1", "HiLevel 2", "HiLevel 3", "HiLevel 4", "HiLevel 5", "HiLevel 6", "AUX 1", "AUX 2", "AUX 3", "AUX 4", "Bluetooth L", "Bluetooth R", "Player L", "Player R", "S/PDIF L", "S/PDIF R", "COAX L", "COAX R"]}, "61706": {"name": "AK600", "outputs": 6, "inputs": 12, "eqBands": 31, "eqFreqs": [20, 25, 31, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000], "inSrc": [0, 1, 2, 3, 4, 6], "inputNames": ["HiLevel 1", "HiLevel 2", "HiLevel 3", "HiLevel 4", "AUX 1", "AUX 2", "Bluetooth L", "Bluetooth R", "Player L", "Player R", "S/PDIF L", "S/PDIF R"]}, "61707": {"name": "AK808", "outputs": 8, "inputs": 12, "eqBands": 31, "eqFreqs": [20, 25, 31, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000], "inSrc": [0, 1, 3, 6], "inputNames": ["HiLevel 1", "HiLevel 2", "HiLevel 3", "HiLevel 4", "HiLevel 5", "HiLevel 6", "HiLevel 7", "HiLevel 8", "Bluetooth L", "Bluetooth R", "S/PDIF L", "S/PDIF R"]}, "61712": {"name": "AX-812", "outputs": 12, "inputs": 14, "eqBands": 31, "eqFreqs": [20, 25, 31, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000], "inSrc": [0, 1, 2, 3, 4, 6], "inputNames": ["HiLevel1", "HiLevel 2", "HiLevel 3", "HiLevel 4", "HiLevel 5", "HiLevel 6", "AUX 1", "AUX 2", "Bluetooth L", "Bluetooth R", "Player L", "Player R", "S/PDIF L", "S/PDIF R"]}, "61713": {"name": "DB100.4", "outputs": 10, "inputs": 16, "eqBands": 31, "eqFreqs": [20, 25, 31, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000], "inSrc": [0, 1, 2, 3, 4, 6, 7], "inputNames": ["HiLevel1", "HiLevel 2", "HiLevel 3", "HiLevel 4", "AUX 1", "AUX 2", "Bluetooth L", "Bluetooth R", "Player L", "Player R", "S/PDIF L", "S/PDIF R", "LowLevel 1", "LowLevel 2", "LowLevel 3", "LowLevel 4"]}, "61716": {"name": "DAP810", "outputs": 10, "inputs": 12, "eqBands": 31, "eqFreqs": [20, 25, 31, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000], "inSrc": [0, 1, 3, 4], "inputNames": ["HiLevel 1", "HiLevel 2", "HiLevel 3", "HiLevel 4", "HiLevel 5", "HiLevel 6", "HiLevel 7", "HiLevel 8", "Bluetooth L", "Bluetooth R", "Player L", "Player R"]}, "61717": {"name": "DB100.6", "outputs": 8, "inputs": 20, "eqBands": 31, "eqFreqs": [20, 25, 31, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000], "inSrc": [0, 1, 2, 3, 4, 6, 7], "inputNames": ["HiLevel 1", "HiLevel 2", "HiLevel 3", "HiLevel 4", "HiLevel 5", "HiLevel 6", "AUX 1", "AUX 2", "Bluetooth L", "Bluetooth R", "Player L", "Player R", "S/PDIF L", "S/PDIF R", "LowLevel 1", "LowLevel 2", "LowLevel 3", "LowLevel 4", "LowLevel 5", "LowLevel 6"]}, "61719": {"name": "TAG812-60.8", "outputs": 12, "inputs": 10, "eqBands": 31, "eqFreqs": [20, 25, 31, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000], "inSrc": [0, 1, 3, 4, 6], "inputNames": ["HiLevel1", "HiLevel 2", "HiLevel 3", "HiLevel 4", "Bluetooth L", "Bluetooth R", "Player L", "Player R", "S/PDIF L", "S/PDIF R"]}, "61720": {"name": "OT480S", "outputs": 8, "inputs": 14, "eqBands": 31, "eqFreqs": [20, 25, 31, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000], "inSrc": [0, 1, 2, 3, 4, 6], "inputNames": ["HiLevel 1", "HiLevel 2", "HiLevel 3", "HiLevel 4", "AUX 1", "AUX 2", "AUX 3", "AUX 4", "Bluetooth L", "Bluetooth R", "Player L", "Player R", "S/PDIF L", "S/PDIF R"]}, "61721": {"name": "DSP-810S", "outputs": 10, "inputs": 14, "eqBands": 31, "eqFreqs": [20, 25, 31, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000], "inSrc": [0, 1, 3, 4, 6], "inputNames": ["HiLevel 1", "HiLevel 2", "HiLevel 3", "HiLevel 4", "HiLevel 5", "HiLevel 6", "HiLevel 7", "HiLevel 8", "Bluetooth L", "Bluetooth R", "Player L", "Player R", "S/PDIF L", "S/PDIF R"]}, "61728": {"name": "G-142", "outputs": 10, "inputs": 16, "eqBands": 31, "eqFreqs": [20, 25, 31, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000], "inSrc": [0, 1, 2, 3, 4, 6], "inputNames": ["HiLevel 1", "HiLevel 2", "HiLevel 3", "HiLevel 4", "HiLevel 5", "HiLevel 6", "HiLevel 7", "HiLevel 8", "AUX L", "AUX R", "Bluetooth L", "Bluetooth R", "Player L", "Player R", "S/PDIF L", "S/PDIF R"]}, "61729": {"name": "KCK-8", "outputs": 10, "inputs": 18, "eqBands": 31, "eqFreqs": [20, 25, 31, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000], "inSrc": [0, 1, 2, 3, 4, 6, 8], "inputNames": ["HiLevel 1", "HiLevel 2", "HiLevel 3", "HiLevel 4", "HiLevel 5", "HiLevel 6", "HiLevel 7", "HiLevel 8", "AUX L", "AUX R", "Bluetooth L", "Bluetooth R", "Player L", "Player R", "S/PDIF L", "S/PDIF R", "COAX L", "COAX R"]}, "61722": {"name": "TAG812-80.6", "outputs": 10, "inputs": 10, "eqBands": 31, "eqFreqs": [20, 25, 31, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000], "inSrc": [0, 1, 3, 4, 6], "inputNames": ["HiLevel 1", "HiLevel 2", "HiLevel 3", "HiLevel 4", "Bluetooth L", "Bluetooth R", "Player L", "Player R", "S/PDIF L", "PDIF R"]}, "61731": {"name": "ONE-100.8", "outputs": 10, "inputs": 14, "eqBands": 31, "eqFreqs": [20, 25, 31, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000], "inSrc": [0, 1, 3, 4, 6], "inputNames": ["HiLevel 1", "HiLevel 2", "HiLevel 3", "HiLevel 4", "HiLevel 5", "HiLevel 6", "HiLevel 7", "HiLevel 8", "Bluetooth L", "Bluetooth R", "Player L", "Player R", "S/PDIF L", "S/PDIF R"]}};
 

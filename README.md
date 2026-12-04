@@ -18,6 +18,13 @@ Herramienta de diagnóstico por Bluetooth (Web Bluetooth) para el DSP LD8A10P.
 - **Toques seguros:** los deslizadores solo cambian al arrastrarlos de lado y el gráfico del EQ y el mapa piden mantener presionado.
 - **Protocolo:** [docs/PROTOCOLO.md](docs/PROTOCOLO.md)
 
+## Apps para Android y Windows
+- Se compilan solas en GitHub Actions (`.github/workflows/apps.yml`) y se publican en **Releases → "Apps Android y Windows"**:
+  `DSP-Car-Music.apk` (Android), `DSP-Car-Music-portable.exe` y `DSP-Car-Music-instalador.exe` (Windows).
+- **Android** (`android-shell/`): Capacitor + `@capacitor-community/bluetooth-le`. El WebView de Android no trae Web Bluetooth; `src/nativeble.js` crea un `navigator.bluetooth` mínimo sobre el plugin nativo. Firma: secreto `ANDROID_KEYSTORE_B64` (+ `ANDROID_KEYSTORE_PASS`, alias `dsp`) o, si no existe, una clave guardada en la caché de Actions.
+- **Windows** (`desktop/`): Electron, que sí trae Web Bluetooth; `main.js` elige solo el "Car Music" (o muestra la lista) y permite micrófono y Bluetooth.
+- En Android también funciona sin APK: Chrome abre la página publicada con Web Bluetooth.
+
 ## Desarrollo
 - Código fuente en `src/`; `node build.mjs` genera `dist/dsp-diagnostico.html`. También escribe `index.html`, que es la página publicada. `node tools/pink-noise.mjs` regenera `pink-noise.wav`.
 - Pruebas: `node test/protocol.test.mjs`, `node test/eqlogic.test.mjs`, `node test/autoeq.test.mjs`, `node test/eqimport.test.mjs` y `node test/e2e-mock.cjs` (DSP simulado, requiere Playwright).

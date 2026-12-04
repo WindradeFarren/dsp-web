@@ -1,0 +1,103 @@
+# Compila la app de Android (APK) y la de Windows (.exe) a partir de la misma web y las publica
+# en la versión "apps" de la página de Releases del repositorio.
+name: Apps Android y Windows
+on:
+  push:
+    branches: [main]
+    paths: ['src/**', 'build.mjs', 'desktop/**', 'android-shell/**', '.github/workflows/apps.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: apps
+  cancel-in-progress: true
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+      - run: node build.mjs
+      - name: Proyecto Capacitor
+        working-directory: android-shell
+        run: npm install --no-audit --no-fund && ./prepare.sh
+      # Firma: siempre la misma clave para poder actualizar la app sin desinstalarla.
+      # Si existe el secreto ANDROID_KEYSTORE_B64 se usa ese; si no, una clave generada aquí y
+      # guardada en la caché de Actions (se conserva mientras se compile al menos cada 7 días).
+      - name: Clave de firma (caché)
+        uses: actions/cache@v4
+        with: { path: ~/dsp-cache-keystore, key: android-keystore-v1 }
+      - name: Clave de firma
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$HOME/dsp.keystore"
+          else
+            if [ ! -f "$HOME/dsp-cache-keystore/dsp.keystore" ]; then
+              echo "::warning::Se genera una clave de firma nueva (no había secreto ni caché)."
+              mkdir -p "$HOME/dsp-cache-keystore"
+              keytool -genkeypair -keystore "$HOME/dsp-cache-keystore/dsp.keystore" -storepass dspcarmusic -keypass dspcarmusic \
+                -alias dsp -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=DSP Car Music"
+            fi
+            cp "$HOME/dsp-cache-keystore/dsp.keystore" "$HOME/dsp.keystore"
+          fi
+      - name: Compilar APK
+        working-directory: android-shell/android
+        env:
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS || 'dspcarmusic' }}
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon -q
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/zipalign" -f -p 4 app/build/outputs/apk/release/app-release-unsigned.apk aligned.apk
+          "$BT/apksigner" sign --ks "$HOME/dsp.keystore" --ks-pass env:KS_PASS --ks-key-alias dsp --out ../../DSP-Car-Music.apk aligned.apk
+          "$BT/apksigner" verify ../../DSP-Car-Music.apk
+      - uses: actions/upload-artifact@v4
+        with: { name: android, path: DSP-Car-Music.apk }
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: node build.mjs
+      - name: Compilar .exe
+        working-directory: desktop
+        shell: bash
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          mkdir -p app
+          cp ../dist/dsp-diagnostico.html app/index.html
+          cp ../pink-noise.wav app/
+          npm install --no-audit --no-fund
+          npx electron-builder --win --x64 --publish never
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            desktop/dist/DSP-Car-Music-portable.exe
+            desktop/dist/DSP-Car-Music-instalador.exe
+
+  publicar:
+    needs: [android, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: out, merge-multiple: true }
+      - name: Publicar en Releases ("apps")
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          ls -la out
+          gh release delete apps --repo "$REPO" --cleanup-tag --yes || true
+          gh release create apps out/* --repo "$REPO" --target "$GITHUB_SHA" --prerelease \
+            --title "Apps Android y Windows" \
+            --notes "Compilado automáticamente desde ${GITHUB_SHA::7} el $(date -u +%Y-%m-%d). Android: instala DSP-Car-Music.apk (permite instalar apps de origen desconocido). Windows: DSP-Car-Music-portable.exe no necesita instalación; DSP-Car-Music-instalador.exe la instala."

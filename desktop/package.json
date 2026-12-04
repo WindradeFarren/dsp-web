@@ -1,0 +1,21 @@
+{
+  "name": "dsp-car-music",
+  "version": "1.0.0",
+  "description": "Control del DSP Car Music (AK810) por Bluetooth",
+  "author": "dsp-web",
+  "license": "MIT",
+  "main": "main.js",
+  "private": true,
+  "devDependencies": {
+    "electron": "43.9.1",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "io.github.windradefarren.dspweb",
+    "productName": "DSP Car Music",
+    "files": ["main.js", "icon.png", "app/**"],
+    "win": { "target": ["portable", "nsis"], "icon": "icon.png" },
+    "portable": { "artifactName": "DSP-Car-Music-portable.exe" },
+    "nsis": { "artifactName": "DSP-Car-Music-instalador.exe", "oneClick": false, "allowToChangeInstallationDirectory": true }
+  }
+}
