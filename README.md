@@ -9,7 +9,9 @@ Herramienta de diagnóstico por Bluetooth (Web Bluetooth) para el DSP LD8A10P.
 - **Más funciones:** ayuda rápida con botones (?) en cada opción; nivel del subwoofer y tono rápido (booster) en Inicio; comparar con/sin EQ; EQ paramétrico (frecuencia y Q de cada banda); enlace izquierda/derecha; retardo por salida con calculadora de distancias; tonos de prueba y "Solo" por salida; memorias internas del DSP (cargar, guardar con nombre, arranque); fuente principal y de mezcla, atenuación, mezclador, puerta de ruido y retardo del remote.
 - **Pestaña Auto:** mapa del vehículo (sedán, hatchback, pickup, camioneta, van) con balance y fader arrastrando un punto sobre el auto (capa aparte de la ganancia, no afecta al subwoofer), y alineación temporal a partir de las distancias medidas o estimadas. El retardo se ajusta en centímetros (0–200 cm).
 - **Mi subwoofer** (Salidas): perfiles con parámetros seguros (por ahora Pioneer TS-WX130EA, o personalizado): subsónico, paso bajo, EQ y ganancia limitados en las salidas de sub para que no se caliente.
-- **Probar parlantes** (Salidas): un botón por salida o pareja enlazada que deja sonando solo esa.
+- **Probar parlantes** (Salidas): un botón por salida o pareja enlazada que deja sonando solo esa; mientras suena, la pestaña muestra solo esas salidas y un atajo a su ecualizador.
+- **Curvas por salida** (EQ, con una salida elegida): curvas sugeridas según el tipo de parlante (tweeter, medio-grave, rango completo, sub…) y curvas propias guardadas con nombre.
+- **Registros en GitHub** (Ajustes): sube el diagnóstico a `logs/` de un repositorio (mejor privado) con un token propio; puede hacerlo solo tras 90 s sin actividad y al salir.
 - **Avisos visibles** al guardar o cargar (✓ / ✕) y animación al pulsar los botones.
 - **Deshacer** (botón flotante): vuelve atrás el último grupo de cambios enviados al DSP, hasta 30 pasos.
 - **Enlace por pareja:** el enlace izquierda/derecha se activa en general o pareja por pareja.

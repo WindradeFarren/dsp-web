@@ -39,6 +39,11 @@ body.sheet-open { overflow: hidden; }
 #undo-btn span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #undo-btn[hidden] { display: none; }
 .link-pairs { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.gh-fields { display: grid; gap: 8px; margin-top: 10px; }
+.gh-fields label { display: flex; flex-direction: column; align-items: stretch; gap: 4px; font-size: 14px; color: var(--muted); text-align: left; }
+.gh-fields input { width: 100%; box-sizing: border-box; font-size: 16px; }
+.gh-auto { display: flex; gap: 8px; align-items: center; margin-top: 10px; font-size: 14px; }
+.solo-filter { display: flex; align-items: center; gap: 8px; margin: 0 2px 10px; font-size: 14px; }
 .chip-check { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 16px; background: var(--panel2); font-size: 14px; }
 
 /* Pestañas */
@@ -102,7 +107,7 @@ button.ghost { background: transparent; color: var(--accent); padding: 9px 4px; 
 button:disabled { opacity: .4; cursor: not-allowed; }
 button[hidden] { display: none; }
 label { display: inline-flex; gap: 8px; align-items: center; font-size: 15px; }
-input[type=number], input[type=text], select, textarea {
+input[type=number], input[type=text], input[type=password], select, textarea {
   font: inherit; font-size: 16px; padding: 8px 10px; border: 0; border-radius: 9px;
   background: var(--panel2); color: var(--text);
 }
@@ -464,6 +469,17 @@ button.solo { padding: 6px 12px; font-size: 14px; }
     <div class="item"><label for="opt-autoread">Leer todo al conectar</label><input type="checkbox" id="opt-autoread" checked></div>
     <div class="item"><label for="opt-autoconn">Reconectar al abrir (si el navegador lo permite)</label><input type="checkbox" id="opt-autoconn" checked></div>
   </div>
+  <div class="section-title"><span>Registros en GitHub<button class="help" data-help="github" aria-label="Ayuda">?</button></span></div>
+  <section class="card" id="gh-card">
+    <p class="note" style="margin-top:0">Sube el registro de diagnóstico a un repositorio tuyo para revisarlo desde allí, sin copiar y pegar.</p>
+    <div class="gh-fields">
+      <label>Repositorio <input id="gh-repo" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="usuario/repositorio"></label>
+      <label>Token <input id="gh-token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="github_pat_…"></label>
+    </div>
+    <label class="gh-auto"><input type="checkbox" id="gh-auto" checked> Subir solo (tras 90 s sin actividad y al salir)</label>
+    <div class="row" style="margin-top:10px"><button id="gh-send" class="primary">Subir ahora</button></div>
+    <p class="note" id="gh-status" style="margin-bottom:0"></p>
+  </section>
   <div id="summary"></div>
   <details class="adv" id="adv">
     <summary>Avanzado</summary>

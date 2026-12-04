@@ -280,6 +280,7 @@ const mock = () => {
   console.log('Igualar a -6 dB: todas las salidas en -6');
   // Mis ecualizaciones: guardar, importar (Equalizer APO), exportar y eliminar
   await tab('eq');
+  await page.selectOption('#eq-view', 'general');
   await page.click('#eqp-save');
   await page.waitForSelector('.eqp-list [data-eqp-load="0"]');
   await page.click('#eqp-paste');
@@ -299,6 +300,30 @@ const mock = () => {
   if (!exported.startsWith('GraphicEQ: 20 ')) errors.push('La exportación no es GraphicEQ');
   await page.click('[data-eqp-del="0"]');
   await page.waitForFunction(() => !document.querySelector('.eqp-list [data-eqp-load]'));
+  // Ecualizaciones por salida: curva sugerida "Profundo" en el sub (pareja 9+10), guardar y ver que
+  // no se mezcla con las del EQ general
+  await page.waitForFunction(() => document.querySelector('#eq-status')?.textContent.includes('Todo enviado'), null, { timeout: 60000 });
+  const eqG = (ch, i) => page.evaluate(([c, k]) => { const b = window.__mock.eq[c][k]; return ((b[2] | (b[3] << 8)) << 16 >> 16) / 100; }, [ch, i]);
+  const sub40 = [await eqG(8, 3), await eqG(9, 3)];
+  await page.selectOption('#eq-view', '8');
+  const chTitle = await page.$eval('#eqpresets .section-title', (e) => e.textContent);
+  const sugg = await page.$$eval('#eqpresets [data-eqp-builtin]', (b) => b.map((x) => x.textContent.trim().split('\n')[0]));
+  await page.click('[data-eqp-builtin="subdeep"]');
+  await page.waitForFunction(() => document.querySelector('#eq-status')?.textContent.includes('Todo enviado') && document.querySelector('.eqp.cur b')?.textContent === 'Profundo', null, { timeout: 60000 });
+  const sub40b = [await eqG(8, 3), await eqG(9, 3)];
+  console.log('EQ por salida:', chTitle.trim(), '· sugeridas', sugg.length, '· 40 Hz salidas 9/10:', sub40.join('/'), '→', sub40b.join('/'));
+  // Si la pareja 9+10 está enlazada en este punto de la prueba, la curva se copia a la 10; si no, la 10 no cambia.
+  const linked = /salida 9 y 10/.test(chTitle);
+  if (!/salida 9/.test(chTitle) || Math.abs(sub40b[0] - sub40[0] - 3) > 0.15 || Math.abs(sub40b[1] - sub40[1] - (linked ? 3 : 0)) > 0.15) errors.push('La curva sugerida del sub no se aplicó bien');
+  await page.click('#eqp-save');
+  await page.waitForSelector('.eqp-list [data-eqp-load="0"]');
+  await page.selectOption('#eq-view', 'general');
+  if (await page.$('.eqp-list [data-eqp-load]')) errors.push('Una curva de salida apareció entre las del EQ general');
+  await page.selectOption('#eq-view', '9');
+  if (!(await page.$('.eqp-list [data-eqp-load="0"]'))) errors.push('La curva guardada de la salida no aparece');
+  await page.click('[data-eqp-builtin="flat"]');
+  await page.waitForFunction(() => document.querySelector('#eq-status')?.textContent.includes('Todo enviado') && document.querySelector('.eqp.cur b')?.textContent === 'Plano', null, { timeout: 60000 });
+  await page.selectOption('#eq-view', 'general');
   // Ecualización automática (micrófono falso de Chromium, tiempos acortados)
   await tab('eq');
   await page.click('[data-auto-src="phone"]');
@@ -485,6 +510,13 @@ const mock = () => {
   await page.click('[data-solo-grp="0"]');
   await waitM(() => window.__mock.gains.every((g, c) => (c <= 1 ? g[2] === 0 : g[2] === 1 || c === 3 || c === 9)), null, 30000);
   await page.waitForSelector('[data-solo-grp="0"].on');
+  // Mientras se prueba, la pestaña muestra solo esas salidas (casilla para ver todas)
+  const cardsSolo = await page.$$eval('#control .out-card', (c) => c.length);
+  await page.uncheck('#solo-filter');
+  const cardsAll = await page.$$eval('#control .out-card', (c) => c.length);
+  await page.check('#solo-filter');
+  console.log('Filtro durante la prueba: tarjetas', cardsSolo, '→ todas', cardsAll);
+  if (cardsSolo !== 2 || cardsAll !== 10) errors.push('El filtro de "Probar parlantes" no muestra solo las salidas que suenan');
   // Al cambiar de grupo nunca deben sonar ambos a la vez (antes se reactivaba todo entre medias)
   await page.evaluate(() => { window.__overlap = 0; window.__ovT = setInterval(() => { const g = window.__mock.gains; if (g[0][2] === 0 && g[4][2] === 0) window.__overlap++; }, 2); });
   await page.click('[data-solo-grp="4"]');
@@ -529,6 +561,32 @@ const mock = () => {
   await page.fill('#rem-on', '3000'); await page.press('#rem-on', 'Tab');
   await waitM(() => (window.__mock.remote[0] | (window.__mock.remote[1] << 8)) === 3000);
   console.log('Entrada AUX, atenuación 5, puerta −80 dB, mezcla 50 %, remote 3000: OK');
+  // Registros en GitHub (API simulada): subida manual y al salir de la web
+  const ghReqs = [];
+  await page.route('https://api.github.com/**', async (route) => {
+    const r = route.request();
+    ghReqs.push({ url: r.url(), method: r.method(), auth: r.headers().authorization, body: JSON.parse(r.postData() || '{}') });
+    await route.fulfill({ status: 201, contentType: 'application/json', body: '{"content":{}}' });
+  });
+  await tab('set');
+  await page.fill('#gh-repo', 'https://github.com/usuario/dsp-logs'); await page.press('#gh-repo', 'Tab');
+  await page.fill('#gh-token', 'github_pat_prueba'); await page.press('#gh-token', 'Tab');
+  await page.click('#gh-send');
+  await page.waitForFunction(() => /Último envío/.test(document.querySelector('#gh-status').textContent), null, { timeout: 15000 });
+  const reads = await page.evaluate(() => document.querySelector('#log').textContent.split('Lectura completa').length);
+  await page.click('#btn-read');
+  await page.waitForFunction((n) => document.querySelector('#log').textContent.split('Lectura completa').length > n, reads, { timeout: 60000 });
+  await page.evaluate(() => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' }); document.dispatchEvent(new Event('visibilitychange')); });
+  await page.waitForFunction(() => /salida\.txt/.test(document.querySelector('#gh-status').textContent), null, { timeout: 15000 });
+  await page.evaluate(() => { delete document.visibilityState; });
+  const dec = (b) => Buffer.from(b.content || '', 'base64').toString('utf8');
+  const [gh0, gh1] = ghReqs;
+  console.log('GitHub:', ghReqs.map((r) => `${r.method} ${r.url.replace('https://api.github.com', '')}`).join(' · '));
+  if (!gh0 || gh0.method !== 'PUT' || !/\/repos\/usuario\/dsp-logs\/contents\/logs\/\d{4}-\d\d-\d\d\/\d{6}-\w+-manual\.txt$/.test(gh0.url) || gh0.auth !== 'Bearer github_pat_prueba'
+    || !dec(gh0.body).includes('== Estado decodificado ==')) errors.push('La subida manual a GitHub no se hizo bien');
+  if (!gh1 || !/-salida\.txt$/.test(gh1.url) || !/registro \d+–\d+ de esta sesión/.test(dec(gh1.body)) || !dec(gh1.body).includes('Lectura completa') || dec(gh1.body).includes('Conectado y notificaciones'))
+    errors.push('La subida al salir no llevó solo lo nuevo');
+  await page.uncheck('#gh-auto');
   // Capturas a ancho de iPhone
   await page.setViewportSize({ width: 390, height: 844 });
   for (const t of ['home', 'eq', 'car', 'out', 'set']) {
@@ -544,9 +602,23 @@ const mock = () => {
   await page.$eval('#solo-card', (el) => el.scrollIntoView({ block: 'start' }));
   await page.click('[data-solo-grp="4"]');
   await page.waitForSelector('[data-solo-grp="4"].on', { timeout: 30000 });
+  await page.waitForFunction(() => !document.querySelector('.solo-pick[disabled]'));
+  await page.$eval('#solo-card', (el) => el.scrollIntoView({ block: 'start' }));
+  await page.waitForTimeout(300);
   await page.screenshot({ path: path.resolve(__dirname, '../dist/iphone-solo.png') });
   await page.click('#solo-all');
   await page.waitForFunction(() => !document.querySelector('.solo-pick.on'), null, { timeout: 30000 });
+  // Curvas de una salida (sub) tal como se ven en el teléfono
+  await tab('eq');
+  await page.selectOption('#eq-view', '8');
+  await page.$eval('#eqpresets', (el) => el.scrollIntoView({ block: 'start' }));
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.resolve(__dirname, '../dist/iphone-eq-salida.png') });
+  await page.selectOption('#eq-view', 'general');
+  await tab('set');
+  await page.$eval('#gh-card', (el) => el.scrollIntoView({ block: 'center' }));
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.resolve(__dirname, '../dist/iphone-github.png') });
   await tab('home');
   await page.$eval('#btn-slot-quick', (el) => el.scrollIntoView({ block: 'center' }));
   await page.click('#btn-slot-quick');

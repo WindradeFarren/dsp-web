@@ -89,6 +89,41 @@ export const STARTER_CURVES = {
   soft: { name: 'Menos brillo', gains: curve((x) => -bump(x, 3.9, 0.35, 3)) },
 };
 
+// Curvas para el ajuste propio de una salida, según su tipo de parlante. Son retoques suaves
+// (como mucho ±3,5 dB) pensados como punto de partida; fuera del rango del tipo quedan en 0.
+export const FREQS = FREQS31;
+const CH = {
+  flat: ['Plano', () => 0],
+  smooth: ['Suave (menos fatiga)', (x) => -bump(x, 3.6, 0.18, 2.5)],
+  air: ['Más aire', (x) => bump(x, 4.15, 0.15, 2.5)],
+  sib: ['Menos sibilancia', (x) => -bump(x, 3.85, 0.08, 3.5)],
+  punch: ['Más pegada', (x) => bump(x, 2.0, 0.1, 3)],
+  boom: ['Menos retumbe', (x) => -bump(x, 2.2, 0.12, 3)],
+  vocal: ['Voces claras', (x) => -bump(x, 2.5, 0.12, 2) + bump(x, 3.3, 0.15, 1.5)],
+  warm: ['Más cálido', (x) => bump(x, 2.3, 0.15, 2)],
+  rearfill: ['Atrás discreto (relleno)', (x) => -bump(x, 3.6, 0.3, 3)],
+  lessbass: ['Menos graves', (x) => -3.5 / (1 + Math.exp((x - 2.1) / 0.06))],
+  subnat: ['Natural (orgánico)', (x) => bump(x, 1.8, 0.12, 2)],
+  subdeep: ['Profundo', (x) => bump(x, 1.6, 0.1, 3)],
+  subcabin: ['Menos retumbe de cabina', (x) => -bump(x, 1.8, 0.08, 3)],
+};
+const CH_BY_TYPE = {
+  tweeter: ['flat', 'smooth', 'air', 'sib'],
+  midhigh: ['flat', 'smooth', 'vocal', 'air'],
+  mid: ['flat', 'vocal', 'warm', 'smooth'],
+  midbass: ['flat', 'punch', 'boom', 'vocal', 'warm'],
+  full: ['flat', 'rearfill', 'lessbass', 'vocal', 'warm'],
+  woofer: ['flat', 'punch', 'boom', 'warm'],
+  sub: ['flat', 'subnat', 'subdeep', 'subcabin'],
+};
+// Curvas sugeridas para un tipo: [{ key, name, fcs, gains }] sobre las 31 bandas ISO.
+export function channelCurves(type) {
+  return (CH_BY_TYPE[type] || []).map((key) => {
+    const [name, fn] = CH[key];
+    return { key, name, fcs: FREQS31, gains: FREQS31.map((f) => (inRange(type, f) ? round1(fn(Math.log10(f))) + 0 : 0)) };
+  });
+}
+
 // Instantánea de la configuración para los presets de usuario (sin el volumen maestro).
 export const PRESET_VERSION = 1;
 export function makeSnapshot({ name, model, proId, outputs, types, general, eq, hpf, lpf, gains, delays, fade }) {

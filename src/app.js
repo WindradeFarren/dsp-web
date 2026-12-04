@@ -6,7 +6,7 @@ import {
   buildFrame, FrameAssembler, chunk, cmd, decode, toHex,
 } from './protocol.js';
 import {
-  EQ_MIN, EQ_MAX, GENERAL_LIMIT, SPEAKER_TYPES, STARTER_CURVES, defaultSpeakerType, inRange, clamp,
+  EQ_MIN, EQ_MAX, GENERAL_LIMIT, SPEAKER_TYPES, STARTER_CURVES, channelCurves, defaultSpeakerType, inRange, clamp,
   dragCurve, finalGain, ownFromFinal, makeSnapshot, checkSnapshot,
   suggestedFilters, sameFilter, finalChannelGain, GAIN_MIN, GAIN_MAX, OFFSET_MIN, OFFSET_MAX,
 } from './eqlogic.js';
@@ -47,12 +47,15 @@ function log(kind, text, hex) {
   box.appendChild(row);
   while (box.childElementCount > 600) box.firstChild.remove();
   if (atBottom) box.scrollTop = box.scrollHeight;
+  ghSchedule();
 }
 
-function exportText() {
+// from/to: parte del registro (para subir a GitHub solo lo nuevo de cada vez).
+function exportText(from = 0, to = S.log.length) {
   const lines = [
     'Diagnóstico DSP LD8A10P',
     `Fecha: ${new Date().toISOString()}`,
+    ...(from || to < S.log.length ? [`Sesión: ${GH.session} · registro ${from + 1}–${to} de esta sesión`] : []),
     `Navegador: ${navigator.userAgent}`,
     `Dispositivo BLE: ${S.device ? S.device.name || '(sin nombre)' : '-'}`,
     `ProId: ${S.proId != null ? '0x' + S.proId.toString(16) : '-'}  Modelo: ${S.model ? S.model.name : 'desconocido'}`,
@@ -60,9 +63,88 @@ function exportText() {
     '', '== GATT ==', ...S.gatt,
     '', '== Estado decodificado ==', JSON.stringify(S.state, null, 1),
     '', '== Registro ==',
-    ...S.log.map((e) => `${e.ts} ${e.kind.padEnd(5)} ${e.text}${e.hex ? '  | ' + e.hex : ''}`),
+    ...S.log.slice(from, to).map((e) => `${e.ts} ${e.kind.padEnd(5)} ${e.text}${e.hex ? '  | ' + e.hex : ''}`),
   ];
   return lines.join('\n');
+}
+
+// ---------------------------------------------------------------------------
+// Registros en GitHub: el diagnóstico se sube como archivo a un repositorio (logs/AAAA-MM-DD/…)
+// con un token personal guardado solo en este navegador. Cada subida lleva el estado del DSP y
+// las líneas del registro nuevas desde la anterior.
+// ---------------------------------------------------------------------------
+// Preferencias del teléfono que no dependen del DSP conectado.
+function gGet(k, def) { try { const v = localStorage.getItem(`dsp-web:${k}`); return v == null ? def : JSON.parse(v); } catch { return def; } }
+function gSet(k, v) { try { localStorage.setItem(`dsp-web:${k}`, JSON.stringify(v)); return true; } catch { return false; } }
+const GH = { session: Math.random().toString(36).slice(2, 8), sent: 0, timer: null, first: 0, busy: false };
+const GH_QUIET = 90e3, GH_MAXWAIT = 600e3; // sube tras 90 s sin actividad (o cada 10 min como mucho)
+const ghCfg = () => ({ repo: String(gGet('ghRepo', 'WindradeFarren/dsp-logs') || '').trim(), token: String(gGet('ghToken', '') || '').trim(), auto: gGet('ghAuto', true) !== false });
+const ghReady = (c = ghCfg()) => !!c.token && /^[\w.-]+\/[\w.-]+$/.test(c.repo);
+function ghStatus(t) { const el = $('gh-status'); if (el) el.textContent = t; }
+function ghSchedule() {
+  if (GH.busy || S.log.length <= GH.sent) return;
+  const c = ghCfg();
+  if (!c.auto || !ghReady(c)) return;
+  const now = Date.now();
+  if (!GH.first) GH.first = now;
+  clearTimeout(GH.timer);
+  GH.timer = setTimeout(() => ghUpload('auto'), Math.max(0, Math.min(GH_QUIET, GH.first + GH_MAXWAIT - now)));
+}
+function b64utf8(str) {
+  const b = new TextEncoder().encode(str);
+  let bin = '';
+  for (let i = 0; i < b.length; i += 0x8000) bin += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+async function ghUpload(reason = 'manual') {
+  const c = ghCfg(), manual = reason === 'manual';
+  if (!ghReady(c)) { if (manual) toast('err', 'Falta el repositorio o el token de GitHub'); return false; }
+  const end = S.log.length;
+  if (!manual && end <= GH.sent) return true;
+  if (GH.busy) return false;
+  GH.busy = true; clearTimeout(GH.timer); GH.first = 0;
+  ghStatus('Subiendo…');
+  if (manual) toast('busy', 'Subiendo el registro a GitHub…', 20000);
+  const d = new Date(), p2 = (n) => String(n).padStart(2, '0');
+  const day = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`, hms = `${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}`;
+  const path = `logs/${day}/${hms}-${GH.session}-${reason}.txt`;
+  try {
+    const body = JSON.stringify({ message: `Registro ${day} ${hms} (${reason})`, content: b64utf8(exportText(GH.sent, end)) });
+    const r = await fetch(`https://api.github.com/repos/${c.repo}/contents/${path}`, {
+      method: 'PUT', body, keepalive: reason === 'salida' && body.length < 60000,
+      headers: { Authorization: `Bearer ${c.token}`, Accept: 'application/vnd.github+json', 'Content-Type': 'application/json' },
+    });
+    if (!r.ok) {
+      const j = await r.json().catch(() => ({}));
+      const why = r.status === 401 ? 'el token no es válido o caducó'
+        : r.status === 404 ? `no existe "${c.repo}" o el token no tiene acceso a él`
+          : r.status === 403 ? 'el token no tiene permiso de escritura (Contents: Read and write)' : j.message || '';
+      throw new Error(`${r.status}: ${why}`);
+    }
+    GH.sent = end;
+    gSet('ghLast', d.getTime());
+    ghStatus(`Último envío: ${d.toLocaleTimeString('es', { hour12: false })} · ${path}`);
+    if (manual) { toast('ok', 'Registro subido a GitHub'); log('OK', `Registro subido a GitHub: ${path}`); GH.sent = S.log.length; }
+    return true;
+  } catch (e) {
+    ghStatus(`No se pudo subir: ${errText(e)}`);
+    if (manual) { toast('err', 'No se pudo subir a GitHub'); log('WARN', `GitHub: ${errText(e)}`); GH.sent = Math.min(GH.sent, end); }
+    return false;
+  } finally { GH.busy = false; }
+}
+function initGh() {
+  const c = ghCfg();
+  $('gh-repo').value = c.repo;
+  $('gh-token').value = c.token;
+  $('gh-auto').checked = c.auto;
+  const last = gGet('ghLast', 0);
+  ghStatus(!ghReady(c) ? 'Sin configurar.' : last ? `Último envío: ${new Date(last).toLocaleString('es', { hour12: false })}` : 'Listo; todavía no se subió nada.');
+  $('gh-repo').addEventListener('change', (e) => { gSet('ghRepo', e.target.value.trim().replace(/^https?:\/\/github\.com\//, '').replace(/\.git$|\/$/g, '')); $('gh-repo').value = ghCfg().repo; ghSchedule(); });
+  $('gh-token').addEventListener('change', (e) => { gSet('ghToken', e.target.value.trim()); ghSchedule(); });
+  $('gh-auto').addEventListener('change', (e) => { gSet('ghAuto', e.target.checked); if (e.target.checked) ghSchedule(); else clearTimeout(GH.timer); });
+  $('gh-send').addEventListener('click', () => ghUpload('manual'));
+  // Al salir de la web (o pasar a otra app) se intenta subir lo pendiente.
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && ghCfg().auto) ghUpload('salida'); });
 }
 
 // ---------------------------------------------------------------------------
@@ -600,6 +682,7 @@ function commitEqLayer() {
     queueEqSync(withPartner(EQ.view).filter((c) => S.state.eq?.[c]));
   }
   drawEqGraph();
+  renderEqPresets(); // marca "En uso" si la curva coincide con una guardada
 }
 function nudgeSel(delta) {
   if (EQ.sel == null) return;
@@ -616,11 +699,11 @@ function setSel(v) {
 
 function renderEq() {
   renderAutoEq();
-  renderEqPresets();
   const el = $('eq');
-  if (!S.wChar || !S.state.eq || !EQ.general || !eqChannels().length) { el.innerHTML = ''; return; }
+  if (!S.wChar || !S.state.eq || !EQ.general || !eqChannels().length) { el.innerHTML = ''; renderEqPresets(); return; }
   const chs = eqChannels();
   if (EQ.view !== 'general' && !chs.includes(EQ.view)) EQ.view = 'general';
+  renderEqPresets();
   const label = (ch) => `Salida ${ch + 1} · ${SPEAKER_TYPES[typeOf(ch)].name}`;
   const views = [`<option value="general"${EQ.view === 'general' ? ' selected' : ''}>General (todas las salidas)</option>`,
     ...chs.map((ch) => `<option value="${ch}"${EQ.view === ch ? ' selected' : ''}>${esc(label(ch))}</option>`)].join('');
@@ -1159,9 +1242,9 @@ const ICON = {
 };
 const TILE_BG = ['linear-gradient(135deg,#fa2d48,#a23cff)', 'linear-gradient(135deg,#0a84ff,#30d158)', 'linear-gradient(135deg,#ff9f0a,#ff375f)'];
 
-function miniEqSvg(gains) {
+function miniEqSvg(gains, lim = GENERAL_LIMIT) {
   if (!gains?.length) return '';
-  const W = 320, H = 70, n = gains.length, y = (g) => H / 2 - (g / GENERAL_LIMIT) * (H / 2 - 6);
+  const W = 320, H = 70, n = gains.length, y = (g) => H / 2 - (clamp(g, -lim, lim) / lim) * (H / 2 - 6);
   const pts = gains.map((g, i) => `${(i * W) / (n - 1)},${y(g).toFixed(1)}`).join(' ');
   return `<svg class="mini-eq" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">
     <defs><linearGradient id="mfill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fa2d48" stop-opacity=".45"/><stop offset="1" stop-color="#fa2d48" stop-opacity="0"/></linearGradient></defs>
@@ -1285,7 +1368,10 @@ function renderControl() {
       <select class="xo-type" aria-label="Tipo de filtro">${typeOpts(f.type)}</select></div></div>`;
   };
   const n = Math.max(st.hpf?.length || 0, st.lpf?.length || 0, st.gains?.length || 0);
+  // Durante una prueba de "Probar parlantes" se muestran solo las salidas que suenan (menos scroll).
+  const soloOnly = SOLO.ch != null && SOLO.filter ? withPartner(SOLO.ch) : null;
   const cards = Array.from({ length: n }, (_, i) => {
+    if (soloOnly && !soloOnly.includes(i)) return '';
     const om = st.outModes?.[i], t = typeOf(i), g = st.gains?.[i];
     const where = om ? [SITE[om.site], SIDE[om.side]].filter((x) => x && x !== '—').join(' ') : '';
     const typeSel = `<select class="spk-type" data-ch="${i}" aria-label="Tipo de parlante de la salida ${i + 1}">${Object.entries(SPEAKER_TYPES).map(([k, v]) => `<option value="${k}"${k === t ? ' selected' : ''}>${esc(v.short)}</option>`).join('')}</select>`;
@@ -1305,14 +1391,20 @@ function renderControl() {
       ${p.todo.length ? `<button data-sugg="${i}">Aplicar</button>` : '<span style="color:var(--ok)">✓ aplicado</span>'}</div>` : '';
     return `<div class="out-card">${head}${gain}${dl}<div class="sep"></div>${xoBlock('hpf', i)}${xoBlock('lpf', i)}${sugg}</div>`;
   }).join('');
+  const grid = `<div class="out-grid">${cards}</div>`;
+  const soloBar = SOLO.ch != null ? `<div class="solo-filter"><label><input type="checkbox" id="solo-filter"${SOLO.filter ? ' checked' : ''}> Mostrar solo ${chText(SOLO.ch).includes(' y ') ? 'las salidas' : 'la salida'} ${chText(SOLO.ch)}</label>
+    <span style="flex:1"></span>${eqChannels().includes(SOLO.ch) ? '<button id="solo-eq">Ecualizar</button>' : ''}</div>` : '';
   el.innerHTML = `<p class="note" style="margin:0 2px 12px">El volumen maestro sube o baja todo; la ganancia de cada salida equilibra unos parlantes con otros. Al elegir el tipo de parlante se proponen sus filtros. Baja el volumen antes de cambiar filtros.</p>
+    ${soloOnly ? `${soloCardHtml()}${soloBar}${grid}` : ''}
     ${linkCardHtml()}
-    ${soloCardHtml()}
+    ${soloOnly ? '' : `${soloCardHtml()}${soloBar}`}
     ${toneHtml()}
     ${subCardHtml()}
     <section class="card"><div class="kv wide"><span>Alineación temporal y balance</span><button data-go="car">Abrir mapa</button></div>
       <p class="note" style="margin-bottom:0">En la pestaña Auto: retardos a partir de las distancias y balance/fader arrastrando un punto sobre el auto.</p></section>
-    <div class="out-grid">${cards}</div>`;
+    ${soloOnly ? '' : grid}`;
+  $('solo-filter')?.addEventListener('change', (e) => { SOLO.filter = e.target.checked; gSet('soloFilter', SOLO.filter); renderControl(); });
+  $('solo-eq')?.addEventListener('click', () => { EQ.view = SOLO.ch; EQ.sel = null; showTab('eq'); renderEq(); window.scrollTo(0, 0); });
   $('opt-link')?.addEventListener('change', (e) => setLink(e.target.checked));
   const ml = $('opt-link');
   if (ml?.dataset.mixed) ml.indeterminate = true;
@@ -1334,15 +1426,18 @@ function renderControl() {
 function renderUI() { renderHome(); renderControl(); renderPresets(); renderInputs(); renderScene(); }
 
 // ---------------------------------------------------------------------------
-// Mis ecualizaciones: curvas del EQ general guardadas con nombre (sin límite)
+// Mis ecualizaciones: curvas guardadas con nombre (sin límite). En la vista General son curvas
+// del EQ general; con una salida elegida, curvas de su ajuste propio (con sugerencias por tipo).
 // ---------------------------------------------------------------------------
 const EQP = { open: null, paste: false };
-function eqPresets() { const l = lsGet('eqPresets', []); return Array.isArray(l) ? l.filter((p) => p && p.name && Array.isArray(p.gains)) : []; }
-function setEqPresets(l) { if (!lsSet('eqPresets', l)) alert('No se pudo guardar: el navegador no tiene espacio o lo bloquea.'); }
+const eqpGen = () => EQ.view === 'general';
+const eqpKey = (gen = eqpGen()) => (gen ? 'eqPresets' : 'chEqPresets');
+function eqPresets(gen = eqpGen()) { const l = lsGet(eqpKey(gen), []); return Array.isArray(l) ? l.filter((p) => p && p.name && Array.isArray(p.gains)) : []; }
+function setEqPresets(l, gen = eqpGen()) { if (!lsSet(eqpKey(gen), l)) alert('No se pudo guardar: el navegador no tiene espacio o lo bloquea.'); }
 // Ganancias de un preset en las bandas de este DSP (si se guardó con otras frecuencias, se interpola).
 function presetGains(p) {
-  const fcs = autoFcs();
-  if (!Array.isArray(p.fcs) || p.fcs.length !== p.gains.length || p.fcs.every((f, i) => f === fcs[i])) return fcs.map((_, i) => +p.gains[i] || 0);
+  const fcs = eqFreqs();
+  if (!Array.isArray(p.fcs) || p.fcs.length !== p.gains.length || (p.fcs.length === fcs.length && p.fcs.every((f, i) => f === fcs[i]))) return fcs.map((_, i) => +p.gains[i] || 0);
   const pts = p.fcs.map((f, i) => [f, +p.gains[i] || 0]);
   return fcs.map((f) => round01(interpLog(pts, f)));
 }
@@ -1357,27 +1452,42 @@ function askName(def, list, skip) {
     def = name;
   }
 }
+const chText = (ch) => withPartner(ch).sort((x, y) => x - y).map((c) => c + 1).join(' y ');
 function eqPresetSave() {
-  const list = eqPresets();
+  const gen = eqpGen(), list = eqPresets(gen);
   const r = askName('', list);
   if (!r) return;
-  const p = { name: r.name, fcs: autoFcs(), gains: EQ.general.slice(), date: Date.now() };
+  const p = { name: r.name, fcs: eqFreqs(), gains: eqLayer().slice(), date: Date.now(), ...(gen ? {} : { type: typeOf(EQ.view) }) };
   if (r.replace >= 0) list[r.replace] = p; else list.push(p);
-  setEqPresets(list);
-  log('OK', `Ecualización "${r.name}" guardada.`);
+  setEqPresets(list, gen);
+  log('OK', `Ecualización "${r.name}" guardada${gen ? '' : ` (de la salida ${EQ.view + 1})`}.`);
+  toast('ok', `Guardada "${r.name}"`);
   renderEqPresets();
 }
 function eqPresetLoad(name, gains) {
+  if (!eqpGen()) return chPresetLoad(EQ.view, name, gains);
   if (!confirm(`¿Poner "${name}" en el EQ general? Se reemplaza la curva general actual (los ajustes propios de cada salida no cambian).`)) return;
   gains.forEach((g, i) => { if (i < EQ.general.length) EQ.general[i] = round01(clamp(g, -GENERAL_LIMIT, GENERAL_LIMIT)); });
   lsSet('general', EQ.general);
   queueEqSync(eqChannels());
   EQ.view = 'general'; EQ.sel = null;
   log('OK', `Ecualización "${name}" cargada en el EQ general.`);
+  toast('ok', `"${name}" en el EQ general`);
   renderEq(); renderHome();
 }
+// En una salida se aplica sin preguntar (se puede deshacer); si está enlazada, también a su pareja.
+function chPresetLoad(ch, name, gains) {
+  if (AB.off) { toast('err', 'Vuelve a "Con EQ" para cambiar la curva'); return; }
+  const own = EQ.own[ch];
+  gains.forEach((g, i) => { if (i < own.length) own[i] = round01(clamp(g, EQ_MIN, EQ_MAX)); });
+  EQ.view = ch;
+  commitEqLayer();
+  log('OK', `Ecualización "${name}" puesta en la salida ${chText(ch)}.`);
+  toast('ok', `"${name}" en la salida ${chText(ch)}`);
+  renderEqPresets(); renderHome();
+}
 function eqPresetExport(p) {
-  const text = toGraphicEq(autoFcs(), presetGains(p));
+  const text = toGraphicEq(eqFreqs(), presetGains(p));
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
   a.download = `${p.name.replace(/[^\w\- áéíóúñÁÉÍÓÚÑ]+/g, '_')}.txt`;
@@ -1386,42 +1496,59 @@ function eqPresetExport(p) {
   navigator.clipboard?.writeText(text).then(() => log('OK', `"${p.name}" exportada y copiada al portapapeles (formato GraphicEQ).`), () => log('OK', `"${p.name}" exportada (formato GraphicEQ).`));
 }
 function eqPresetImport(text, defName) {
+  const gen = eqpGen();
   let r;
-  try { r = parseEqText(text, autoFcs(), GENERAL_LIMIT); } catch (e) { alert(`No se pudo importar: ${e.message}`); log('WARN', `Importar ecualización: ${e.message}`); return; }
-  const list = eqPresets();
+  try { r = parseEqText(text, eqFreqs(), gen ? GENERAL_LIMIT : EQ_MAX); } catch (e) { alert(`No se pudo importar: ${e.message}`); log('WARN', `Importar ecualización: ${e.message}`); return; }
+  const list = eqPresets(gen);
   const n = askName(defName || 'Importada', list);
   if (!n) return;
-  const p = { name: n.name, fcs: autoFcs(), gains: r.gains, date: Date.now() };
+  const p = { name: n.name, fcs: eqFreqs(), gains: r.gains, date: Date.now(), ...(gen ? {} : { type: typeOf(EQ.view) }) };
   if (n.replace >= 0) list[n.replace] = p; else list.push(p);
-  setEqPresets(list);
+  setEqPresets(list, gen);
   log('OK', `Ecualización "${n.name}" importada (${r.kind}).${r.notes.length ? ` ${r.notes.join(' ')}` : ''}`);
   EQP.paste = false;
   renderEqPresets();
-  if (confirm(`"${n.name}" importada (${r.kind}).${r.notes.length ? `\n\n${r.notes.join('\n')}` : ''}\n\n¿Ponerla ahora en el EQ general?`)) eqPresetLoad(n.name, r.gains);
+  const where = gen ? 'en el EQ general' : `en la salida ${chText(EQ.view)}`;
+  if (confirm(`"${n.name}" importada (${r.kind}).${r.notes.length ? `\n\n${r.notes.join('\n')}` : ''}\n\n¿Ponerla ahora ${where}?`)) eqPresetLoad(n.name, r.gains);
+}
+// Curvas incluidas para la vista actual: las del EQ general o las sugeridas para el tipo de la salida.
+function builtinCurves() {
+  if (eqpGen()) return Object.entries(STARTER_CURVES).map(([key, c]) => ({ key, name: c.name, gains: c.gains }));
+  return channelCurves(typeOf(EQ.view)).map((c) => ({ key: c.key, name: c.name, gains: presetGains(c) }));
 }
 
 function renderEqPresets() {
   const el = $('eqpresets');
   if (!el || deferRender(el, renderEqPresets)) return;
   if (!S.wChar || !S.state.eq || !EQ.general || !eqChannels().length) { el.innerHTML = ''; return; }
-  const list = eqPresets();
+  const gen = eqpGen(), layer = eqLayer(), t = gen ? null : typeOf(EQ.view);
+  if (!layer) { el.innerHTML = ''; return; }
+  const list = eqPresets(gen);
+  // En una salida la miniatura muestra solo las frecuencias de su tipo de parlante, con más zoom.
+  const fcs = eqFreqs(), art = (g) => (gen ? miniEqSvg(g) : miniEqSvg(g.filter((_, i) => inRange(t, fcs[i])), 6));
   const row = (name, gains, sub, idx, builtin) => {
-    const cur = sameCurve(gains, EQ.general);
+    const cur = sameCurve(gains, layer);
     return `<div class="eqp${cur ? ' cur' : ''}">
-      <button class="eqp-main" ${builtin ? `data-eqp-builtin="${builtin}"` : `data-eqp-load="${idx}"`} aria-label="Cargar ${esc(name)}">
-        <div class="eqp-art">${miniEqSvg(gains)}</div>
+      <button class="eqp-main" ${builtin ? `data-eqp-builtin="${builtin}"` : `data-eqp-load="${idx}"`} aria-label="Poner ${esc(name)}">
+        <div class="eqp-art">${art(gains)}</div>
         <div class="eqp-txt"><b>${esc(name)}</b><small>${cur ? '● En uso · ' : ''}${esc(sub)}</small></div>
       </button>
       ${builtin ? '' : `<button class="eqp-more" data-eqp-more="${idx}" aria-label="Más opciones de ${esc(name)}">•••</button>`}
       ${!builtin && EQP.open === idx ? `<div class="eqp-actions"><button data-eqp-ren="${idx}">Renombrar</button><button data-eqp-exp="${idx}">Exportar</button><button data-eqp-del="${idx}" class="danger">Eliminar</button></div>` : ''}
     </div>`;
   };
-  const mine = list.map((p, i) => row(p.name, presetGains(p), new Date(p.date || 0).toLocaleDateString('es'), i)).join('');
-  const builtins = Object.entries(STARTER_CURVES).map(([k, c]) => row(c.name, c.gains, 'Incluida', null, k)).join('');
+  // En una salida: primero las guardadas del mismo tipo de parlante, después las demás.
+  const order = list.map((p, i) => i).sort((x, y) => (gen ? 0 : (list[y].type === t) - (list[x].type === t)) || x - y);
+  const sub = (p) => [gen || p.type === t ? '' : SPEAKER_TYPES[p.type]?.short || '', new Date(p.date || 0).toLocaleDateString('es')].filter(Boolean).join(' · ');
+  const mine = order.map((i) => row(list[i].name, presetGains(list[i]), sub(list[i]), i)).join('');
+  const builtins = builtinCurves().map((c) => row(c.name, c.gains, gen ? 'Incluida' : `Sugerida para ${SPEAKER_TYPES[t].short.toLowerCase()}`, null, c.key)).join('');
   el.innerHTML = `
-  <div class="section-title"><span>Mis ecualizaciones${helpBtn('eqpresets')}</span></div>
+  <div class="section-title"><span>${gen ? 'Mis ecualizaciones' : `Curvas · salida ${esc(chText(EQ.view))}`}${helpBtn('eqpresets')}</span></div>
   <section class="card">
-    <p class="note" style="margin-top:0">Guarda la curva del EQ general con un nombre; toca una para ponerla. Se puede importar desde Equalizer APO, REW, AutoEq o Wavelet (texto con "Filter…" o "GraphicEQ:") y desde CSV.</p>
+    <p class="note" style="margin-top:0">${gen
+      ? 'Guarda la curva del EQ general con un nombre; toca una para ponerla. Para curvas de un solo parlante, elige la salida arriba en el ecualizador.'
+      : `Curvas del ajuste propio de esta salida (${esc(SPEAKER_TYPES[t].name.toLowerCase())}); toca una para ponerla al instante. El EQ general se sigue sumando.`}
+      Se puede importar desde Equalizer APO, REW, AutoEq o Wavelet (texto con "Filter…" o "GraphicEQ:") y desde CSV.</p>
     <div class="row" style="margin:10px 0 4px">
       <button id="eqp-save" class="primary">Guardar la actual…</button>
       <label class="filebtn"><input type="file" id="eqp-file" accept=".txt,.csv,.json,text/plain,text/csv,application/json"><span>Importar archivo…</span></label>
@@ -1430,7 +1557,7 @@ function renderEqPresets() {
     ${EQP.paste ? `<textarea id="eqp-text" rows="4" style="width:100%;margin-top:6px;font:12px ui-monospace,monospace" placeholder="Pega aquí el texto (Filter 1: ON PK Fc … o GraphicEQ: …)"></textarea>
       <div class="row"><button id="eqp-text-go" class="primary">Importar texto</button><button id="eqp-text-cancel">Cancelar</button></div>` : ''}
     <div class="eqp-list">${mine || '<p class="muted" style="margin:8px 2px">Todavía no guardaste ninguna.</p>'}</div>
-    <h3 style="margin-top:14px">Curvas incluidas</h3>
+    <h3 style="margin-top:14px">${gen ? 'Curvas incluidas' : 'Curvas sugeridas'}</h3>
     <div class="eqp-list">${builtins}</div>
   </section>`;
   $('eqp-save').addEventListener('click', eqPresetSave);
@@ -1443,7 +1570,7 @@ function renderEqPresets() {
   $('eqp-text-go')?.addEventListener('click', () => eqPresetImport($('eqp-text').value, ''));
   $('eqp-text-cancel')?.addEventListener('click', () => { EQP.paste = false; renderEqPresets(); });
   el.querySelectorAll('[data-eqp-load]').forEach((b) => b.addEventListener('click', () => { const p = eqPresets()[+b.dataset.eqpLoad]; if (p) eqPresetLoad(p.name, presetGains(p)); }));
-  el.querySelectorAll('[data-eqp-builtin]').forEach((b) => b.addEventListener('click', () => { const c = STARTER_CURVES[b.dataset.eqpBuiltin]; eqPresetLoad(c.name, c.gains); }));
+  el.querySelectorAll('[data-eqp-builtin]').forEach((b) => b.addEventListener('click', () => { const c = builtinCurves().find((x) => x.key === b.dataset.eqpBuiltin); if (c) eqPresetLoad(c.name, c.gains); }));
   el.querySelectorAll('[data-eqp-more]').forEach((b) => b.addEventListener('click', () => { const i = +b.dataset.eqpMore; EQP.open = EQP.open === i ? null : i; renderEqPresets(); }));
   el.querySelectorAll('[data-eqp-ren]').forEach((b) => b.addEventListener('click', () => {
     const l = eqPresets(), i = +b.dataset.eqpRen, r = askName(l[i].name, l, i);
@@ -2744,7 +2871,7 @@ function bindTone(el) {
 }
 
 // Solo: silencia temporalmente las demás salidas (y lo recuerda por si se cierra la web).
-const SOLO = { ch: null, muted: [], busy: false };
+const SOLO = { ch: null, muted: [], busy: false, filter: gGet('soloFilter', true) !== false };
 // Tarjeta "Probar parlantes": un botón por salida o por pareja enlazada. Al tocarlo suena solo ese
 // grupo (las demás se silencian); al tocarlo otra vez, o en "Todas", vuelven todas.
 function soloGroups() {
@@ -3068,7 +3195,8 @@ function init() {
   $('btn-wtest').addEventListener('click', () => writeTest().catch((e) => log('ERR', e.message)));
   $('opt-keepalive').addEventListener('change', (e) => (e.target.checked ? startKeepAlive() : stopKeepAlive()));
   $('opt-write').addEventListener('change', (e) => { S.writeMode = e.target.value; log('INFO', `Modo de escritura: ${e.target.value}`); });
-  $('btn-clear').addEventListener('click', () => { $('log').innerHTML = ''; S.log = []; });
+  $('btn-clear').addEventListener('click', () => { $('log').innerHTML = ''; S.log = []; GH.sent = 0; });
+  initGh();
   $('btn-copy').addEventListener('click', async () => {
     try { await navigator.clipboard.writeText(exportText()); log('OK', 'Registro copiado al portapapeles.'); }
     catch { showExport(); log('INFO', 'No se pudo copiar automáticamente: el registro aparece en un cuadro de texto bajo el registro para copiarlo a mano.'); }
